@@ -4,6 +4,7 @@ import {
   inspectDocumentMetadata,
   findFallbackTextMatches,
   getCurrentPdfBytesPreservingForms,
+  commitOriginalEditsWithLayout,
   replaceTextWithFallback,
   insertAroundWithPdfium,
   unifyFontsWithPdfium,
@@ -122,6 +123,24 @@ import { LocalSpeechRecognizer } from "./local-speech.js";
   let docRedoBytesStack = [];
   let actionLog = [];
   let isLoadingPdf = false;
+  let isCommittingInlineEdit = false;
+  let inlineCommitTimer = null;
+
+  function clonePageObjects(canvasCore) {
+    if (!canvasCore?.pages) return [];
+    return canvasCore.pages.map((p) =>
+      Array.isArray(p.objects) ? JSON.parse(JSON.stringify(p.objects)) : []
+    );
+  }
+
+  function captureDocSnapshot() {
+    const src = core.getSourceBytes ? core.getSourceBytes() : null;
+    if (!src) return null;
+    return {
+      bytes: new Uint8Array(src),
+      pageObjects: clonePageObjects(core),
+    };
+  }
 
   let activeSigTab = "draw";
   let activeSigStyle = "script";
@@ -337,13 +356,34 @@ import { LocalSpeechRecognizer } from "./local-speech.js";
   });
 
   // Load PDF
-  async function loadPdfBytes(bytes, name, { resetHistory = true } = {}) {
+  async function loadPdfBytes(
+    bytes,
+    name,
+    {
+      resetHistory = true,
+      preserveViewport = false,
+      preserveOverlays = false,
+      restoredPageObjects = null,
+      silent = false,
+    } = {}
+  ) {
     if (isLoadingPdf) return;
     isLoadingPdf = true;
     undoBtn.disabled = true;
     redoBtn.disabled = true;
+
+    const keepView = preserveViewport || !resetHistory;
+    const prevZoom = keepView ? core.getState().zoom || 1 : null;
+    const prevPage = keepView ? core.getCurrentPage() || 0 : 0;
+    const prevScrollTop = keepView && core.viewport ? core.viewport.scrollTop : 0;
+    const prevScrollLeft = keepView && core.viewport ? core.viewport.scrollLeft : 0;
+    const overlaysToRestore =
+      restoredPageObjects ?? (!resetHistory && preserveOverlays ? clonePageObjects(core) : null);
+
     try {
-      showStatus(`Opening "${name}"...`, "info", "LOADING");
+      if (!silent) {
+        showStatus(`Opening "${name}"...`, "info", "LOADING");
+      }
       if (resetHistory) {
         docUndoBytesStack = [];
         docRedoBytesStack = [];
@@ -357,6 +397,40 @@ import { LocalSpeechRecognizer } from "./local-speech.js";
       pdfSurface.classList.remove("hidden");
 
       await core.load(bytes, { fileName: name });
+
+      if (overlaysToRestore && core.pages) {
+        for (let i = 0; i < Math.min(core.pages.length, overlaysToRestore.length); i++) {
+          if (Array.isArray(overlaysToRestore[i]) && overlaysToRestore[i].length > 0) {
+            core.pages[i].objects = JSON.parse(JSON.stringify(overlaysToRestore[i]));
+            core.renderObjects?.(core.pages[i]);
+          }
+        }
+      }
+
+      if (keepView && prevZoom) {
+        core.setZoom?.(prevZoom);
+        core.setCurrentPage?.(Math.min(prevPage, Math.max(0, (core.pages?.length || 1) - 1)));
+        if (core.viewport) {
+          core.viewport.scrollTop = prevScrollTop;
+          core.viewport.scrollLeft = prevScrollLeft;
+        }
+        requestAnimationFrame(() => {
+          if (!core.pages?.length) return;
+          core.setZoom?.(prevZoom);
+          core.setCurrentPage?.(Math.min(prevPage, Math.max(0, core.pages.length - 1)));
+          if (core.viewport) {
+            core.viewport.scrollTop = prevScrollTop;
+            core.viewport.scrollLeft = prevScrollLeft;
+          }
+          if (activeMode === "text-edit") {
+            const p = core.pages[core.getCurrentPage() || 0];
+            if (p) core.ensureTextRuns?.(p);
+          }
+          renderFormWidgetsOnPages();
+          updateControls();
+        });
+      }
+
       const meta = await inspectDocumentMetadata(bytes, core.pdf);
 
       if (resetHistory) {
@@ -390,7 +464,7 @@ import { LocalSpeechRecognizer } from "./local-speech.js";
       updateControls();
       runFormatAudit({ syncToolStyle: resetHistory }).catch(() => {});
 
-      if (resetHistory) {
+      if (resetHistory && !silent) {
         if (meta.isLikelyScanned) {
           showStatus(
             `Opened "${name}" (scanned PDF). Use Whiteout + Text Box, Check, and Sign to edit anywhere.`,
@@ -550,11 +624,96 @@ import { LocalSpeechRecognizer } from "./local-speech.js";
     updateControls();
   });
 
-  core.on("change", () => {
+  async function commitPendingInlineEditsNow() {
+    if (isLoadingPdf || isCommittingInlineEdit) return;
+    if (core.originalEdit) return; // Still actively typing inside an inline editor box
+    const pending = core.getOriginalEdits ? core.getOriginalEdits() : [];
+    if (!pending.length) return;
+
+    isCommittingInlineEdit = true;
+    try {
+      const priorSnap = captureDocSnapshot();
+      const res = await commitOriginalEditsWithLayout(core, {
+        strictBlack: Boolean(formatGuardStrict?.checked),
+      });
+      if (res.changed > 0 && res.bytes) {
+        if (priorSnap) {
+          docUndoBytesStack.push(priorSnap);
+          docRedoBytesStack = [];
+        }
+        selectedOriginal = null;
+        toolFontFamily.disabled = false;
+        toolAlignSelect.disabled = false;
+        await loadPdfBytes(res.bytes, fileName, {
+          resetHistory: false,
+          preserveViewport: true,
+          preserveOverlays: true,
+          silent: true,
+        });
+        for (const ed of pending) {
+          const fromShort =
+            ed.originalText.length > 34 ? `${ed.originalText.slice(0, 34)}…` : ed.originalText;
+          const toShort = !ed.newText
+            ? "(deleted)"
+            : ed.newText.length > 34
+            ? `${ed.newText.slice(0, 34)}…`
+            : ed.newText;
+          logAction("TEXT", `p.${ed.pageIndex + 1}: "${fromShort}" → "${toShort}"`);
+        }
+      }
+    } catch (err) {
+      console.error("Inline format-preserving commit warning:", err);
+    } finally {
+      isCommittingInlineEdit = false;
+      updateControls();
+    }
+  }
+
+  function scheduleInlineEditCommit(delayMs = 60) {
+    clearTimeout(inlineCommitTimer);
+    inlineCommitTimer = setTimeout(() => {
+      commitPendingInlineEditsNow();
+    }, delayMs);
+  }
+
+  // Keep inline `.pc-orig-editor` bounded inside page margins while typing,
+  // and commit cleanly when pressing Enter (without Shift)
+  pdfSurface.addEventListener(
+    "focusin",
+    (e) => {
+      const edEl = e.target;
+      if (!edEl?.classList?.contains("pc-orig-editor")) return;
+      const pageEl = edEl.closest(".pc-page");
+      if (pageEl) {
+        const maxW = Math.max(120, pageEl.clientWidth - edEl.offsetLeft - 24);
+        edEl.style.maxWidth = `${maxW}px`;
+      }
+    },
+    true
+  );
+
+  pdfSurface.addEventListener(
+    "keydown",
+    (e) => {
+      const edEl = e.target;
+      if (!edEl?.classList?.contains("pc-orig-editor")) return;
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        edEl.blur();
+      }
+    },
+    true
+  );
+
+  core.on("change", (payload = {}) => {
     updateControls();
     renderFormWidgetsOnPages();
     refreshSidebars();
     scheduleFormatAudit();
+    if (payload?.reason === "text" && !core.originalEdit) {
+      scheduleInlineEditCommit(70);
+    }
   });
 
   core.on("originaledit", ({ edit }) => {
@@ -563,9 +722,6 @@ import { LocalSpeechRecognizer } from "./local-speech.js";
     toolAlignSelect.disabled = Boolean(edit);
     if (edit) {
       const rawColor = edit.colorOverride || edit.color || "#000000";
-      if (formatGuardStrict.checked && isNearBlack(rawColor) && rawColor.toLowerCase() !== "#000000") {
-        core.updateOriginalText({ colorOverride: "#000000" });
-      }
       toolFontSize.value = Math.round(edit.fontSizeOverride || edit.fontSize || 10);
       toolBoldBtn.classList.toggle("active", Boolean(edit.boldOverride ?? edit.bold));
       toolItalicBtn.classList.toggle("active", Boolean(edit.italicOverride ?? edit.italic));
@@ -948,33 +1104,51 @@ import { LocalSpeechRecognizer } from "./local-speech.js";
 
   // Undo / Redo (supports both PdfCanvas object undo/redo and PDFium batch snapshots)
   async function doUndo() {
-    if (isLoadingPdf) return;
+    if (isLoadingPdf || isCommittingInlineEdit) return;
+    if (core.originalEdit) {
+      core.finishOriginalEdit?.();
+      await commitPendingInlineEditsNow();
+    }
     if (core.getState().canUndo) {
       core.undo();
       showStatus("Undid last edit.", "info", "UNDO");
       return;
     }
     if (docUndoBytesStack.length > 0) {
-      const currentBytes = await getCurrentPdfBytesPreservingForms(core, { formFields, formValues }).catch(() => null);
-      if (currentBytes) docRedoBytesStack.push(new Uint8Array(currentBytes));
-      const prevBytes = docUndoBytesStack.pop();
-      await loadPdfBytes(prevBytes, fileName, { resetHistory: false });
-      showStatus("Undid batch edit.", "info", "UNDO");
+      const currentSnap = captureDocSnapshot();
+      if (currentSnap) docRedoBytesStack.push(currentSnap);
+      const prevEntry = docUndoBytesStack.pop();
+      const prevBytes = prevEntry instanceof Uint8Array ? prevEntry : prevEntry.bytes;
+      const prevObjs = prevEntry instanceof Uint8Array ? null : prevEntry.pageObjects;
+      await loadPdfBytes(prevBytes, fileName, {
+        resetHistory: false,
+        preserveViewport: true,
+        restoredPageObjects: prevObjs,
+        silent: true,
+      });
+      showStatus("Undid text edit.", "info", "UNDO");
     }
   }
   async function doRedo() {
-    if (isLoadingPdf) return;
+    if (isLoadingPdf || isCommittingInlineEdit) return;
     if (core.getState().canRedo) {
       core.redo();
       showStatus("Redid edit.", "info", "REDO");
       return;
     }
     if (docRedoBytesStack.length > 0) {
-      const currentBytes = await getCurrentPdfBytesPreservingForms(core, { formFields, formValues }).catch(() => null);
-      if (currentBytes) docUndoBytesStack.push(new Uint8Array(currentBytes));
-      const nextBytes = docRedoBytesStack.pop();
-      await loadPdfBytes(nextBytes, fileName, { resetHistory: false });
-      showStatus("Redid batch edit.", "info", "REDO");
+      const currentSnap = captureDocSnapshot();
+      if (currentSnap) docUndoBytesStack.push(currentSnap);
+      const nextEntry = docRedoBytesStack.pop();
+      const nextBytes = nextEntry instanceof Uint8Array ? nextEntry : nextEntry.bytes;
+      const nextObjs = nextEntry instanceof Uint8Array ? null : nextEntry.pageObjects;
+      await loadPdfBytes(nextBytes, fileName, {
+        resetHistory: false,
+        preserveViewport: true,
+        restoredPageObjects: nextObjs,
+        silent: true,
+      });
+      showStatus("Redid text edit.", "info", "REDO");
     }
   }
   undoBtn.addEventListener("click", doUndo);
@@ -1020,16 +1194,24 @@ import { LocalSpeechRecognizer } from "./local-speech.js";
     if (!core.getState().pageCount) return;
     unifyFontBtn.disabled = true;
     try {
-      const priorBytes = await getCurrentPdfBytesPreservingForms(core, { formFields, formValues });
+      const priorSnap = captureDocSnapshot();
       showStatus(`Unifying document text to ${targetFont}...`, "info", "FONT");
       const res = await unifyFontsWithPdfium(core, targetFont, { formFields, formValues });
       if (!res.changed) {
         showStatus("No editable PDF text runs found to unify.", "error", "NO CHANGE");
         return;
       }
-      docUndoBytesStack.push(new Uint8Array(priorBytes));
+      if (priorSnap) docUndoBytesStack.push(priorSnap);
       docRedoBytesStack = [];
-      await loadPdfBytes(res.bytes, fileName, { resetHistory: false });
+      await loadPdfBytes(res.bytes, fileName, {
+        resetHistory: false,
+        preserveViewport: true,
+        preserveOverlays: true,
+        silent: true,
+      });
+      toolFontFamily.value =
+        targetFont === "times" || targetFont === "courier" ? targetFont : "helvetica";
+      runFormatAudit({ syncToolStyle: true }).catch(() => {});
       logAction("FONT", `Unified ${res.changed} text run(s) to ${targetFont}`);
       showStatus(`Unified ${res.changed} text run(s) to ${targetFont}.`, "success", "UNIFIED");
     } catch (err) {
@@ -1166,9 +1348,9 @@ import { LocalSpeechRecognizer } from "./local-speech.js";
     }
   });
 
-  // Bulk Replace Helper (preserves AcroForms)
+  // Bulk Replace Helper (preserves AcroForms & live overlays)
   async function runBulkReplace({ find, replace, pageIndex = null, caseSensitive = false }) {
-    const priorBytes = await getCurrentPdfBytesPreservingForms(core, { formFields, formValues }).catch(() => null);
+    const priorSnap = captureDocSnapshot();
     const res = await replaceTextWithFallback(core, {
       find,
       replace,
@@ -1184,11 +1366,16 @@ import { LocalSpeechRecognizer } from "./local-speech.js";
     }
 
     if (res.bytes) {
-      if (priorBytes) {
-        docUndoBytesStack.push(new Uint8Array(priorBytes));
+      if (priorSnap) {
+        docUndoBytesStack.push(priorSnap);
         docRedoBytesStack = [];
       }
-      await loadPdfBytes(res.bytes, fileName, { resetHistory: false });
+      await loadPdfBytes(res.bytes, fileName, {
+        resetHistory: false,
+        preserveViewport: true,
+        preserveOverlays: true,
+        silent: true,
+      });
     }
 
     if (res.fallbackTargets && res.fallbackTargets.length > 0) {
@@ -1307,7 +1494,7 @@ import { LocalSpeechRecognizer } from "./local-speech.js";
         break;
       }
       case "insert_around": {
-        const priorBytes = await getCurrentPdfBytesPreservingForms(core, { formFields, formValues }).catch(() => null);
+        const priorSnap = captureDocSnapshot();
         const res = await insertAroundWithPdfium(core, {
           ...cmd,
           strictBlack: Boolean(formatGuardStrict?.checked),
@@ -1315,11 +1502,16 @@ import { LocalSpeechRecognizer } from "./local-speech.js";
           formValues,
         });
         if (res.changed > 0 && res.bytes) {
-          if (priorBytes) {
-            docUndoBytesStack.push(new Uint8Array(priorBytes));
+          if (priorSnap) {
+            docUndoBytesStack.push(priorSnap);
             docRedoBytesStack = [];
           }
-          await loadPdfBytes(res.bytes, fileName, { resetHistory: false });
+          await loadPdfBytes(res.bytes, fileName, {
+            resetHistory: false,
+            preserveViewport: true,
+            preserveOverlays: true,
+            silent: true,
+          });
           logAction("INSERT", `Inserted "${cmd.insertText}" ${cmd.position} "${cmd.anchor}"`);
           showStatus(`Inserted "${cmd.insertText}" ${cmd.position} "${cmd.anchor}".`, "success", "INSERTED");
         } else {
