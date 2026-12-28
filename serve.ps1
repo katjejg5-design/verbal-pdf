@@ -11,21 +11,67 @@ $MimeTypes = @{
   ".js"   = "text/javascript; charset=utf-8"
   ".mjs"  = "text/javascript; charset=utf-8"
   ".wasm" = "application/wasm"
+  ".onnx" = "application/octet-stream"
   ".ttf"  = "font/ttf"
   ".otf"  = "font/otf"
   ".json" = "application/json; charset=utf-8"
   ".png"  = "image/png"
   ".jpg"  = "image/jpeg"
+  ".wav"  = "audio/wav"
   ".svg"  = "image/svg+xml"
   ".pdf"  = "application/pdf"
 }
 
-$Listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, $Port)
-$Listener.Start()
+function Test-PortInUse {
+  param([int]$TestPort)
+  $tcp = New-Object System.Net.Sockets.TcpClient
+  try {
+    $task = $tcp.ConnectAsync("127.0.0.1", $TestPort)
+    if ($task.Wait(400) -and $tcp.Connected) { return $true }
+    return $false
+  } catch {
+    return $false
+  } finally {
+    $tcp.Dispose()
+  }
+}
 
-$Url = "http://localhost:$Port/"
+# If port is already running VerbalPDF, just open the browser and exit cleanly!
+if (Test-PortInUse -TestPort $Port) {
+  try {
+    $probe = Invoke-WebRequest -Uri "http://localhost:$Port/" -UseBasicParsing -TimeoutSec 2
+    if ($probe.StatusCode -eq 200 -and $probe.Content -match "VerbalPDF") {
+      $ExistingUrl = "http://localhost:$Port/"
+      Write-Host "VerbalPDF is already running at $ExistingUrl" -ForegroundColor Green
+      if ($OpenBrowser) { Start-Process $ExistingUrl }
+      exit 0
+    }
+  } catch {}
+}
+
+# Pick $Port or the next available port if $Port is used by another application
+$ActivePort = $null
+$Listener = $null
+for ($Candidate = $Port; $Candidate -le ($Port + 20); $Candidate++) {
+  try {
+    $TryListener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, $Candidate)
+    $TryListener.Start()
+    $Listener = $TryListener
+    $ActivePort = $Candidate
+    break
+  } catch {
+    continue
+  }
+}
+
+if (-not $Listener) {
+  Write-Host "Could not bind any local port between $Port and $($Port + 20)." -ForegroundColor Red
+  exit 1
+}
+
+$Url = "http://localhost:$ActivePort/"
 Write-Host "VerbalPDF server running at $Url" -ForegroundColor Cyan
-Write-Host "Press Ctrl+C to stop." -ForegroundColor DarkGray
+Write-Host "Keep this window open while using VerbalPDF. Press Ctrl+C to stop." -ForegroundColor DarkGray
 
 if ($OpenBrowser) {
   Start-Process $Url
@@ -34,8 +80,8 @@ if ($OpenBrowser) {
 try {
   while ($true) {
     $Client = $Listener.AcceptTcpClient()
-    $Client.ReceiveTimeout = 3000
-    $Client.SendTimeout = 10000
+    $Client.ReceiveTimeout = 5000
+    $Client.SendTimeout = 30000
     try {
       $Stream = $Client.GetStream()
       $Reader = New-Object System.IO.StreamReader($Stream, [System.Text.Encoding]::ASCII, $false, 1024, $true)
@@ -71,6 +117,8 @@ try {
       $Stream.Write($HeaderBytes, 0, $HeaderBytes.Length)
       $Stream.Write($FileBytes, 0, $FileBytes.Length)
       $Stream.Flush()
+    } catch {
+      # Ignore client disconnects / aborted requests cleanly
     } finally {
       $Client.Close()
     }

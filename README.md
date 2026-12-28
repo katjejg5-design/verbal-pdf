@@ -30,14 +30,15 @@ This repository maintains two complementary interfaces built on the same local `
 - **Zero runtime CDN dependencies:** all runtime scripts, WASM binaries, and fonts are served locally from `public/vendor/original-edit/`.
 - Launched via Node.js 18+ (`node server.js` or `start-paperline.ps1` on `http://127.0.0.1:4173`).
 
-### `Antigravity` Branch *(Current Branch)* — VerbalPDF Studio, Forms & Difficult-PDF Fallbacks
+### `Antigravity` Branch *(Current Branch)* — VerbalPDF Studio, Offline Voice & Forms
 Branched off `codex` while keeping `server.js`, `package.json`, `start-paperline.ps1`, `public/original-text-demo.html`, and `public/vendor/original-edit/` intact, and expanding the main app (`public/index.html`, `public/styles.css`, `public/js/*`) with:
-- **Verbal & Voice Command Bar:** Type natural-language commands or dictate edits via microphone (Web Speech API) for word/sentence replacements, form filling, signing, and navigation.
-- **Interactive AcroForm Filling & Flattening:** Auto-detects PDF form fields (text inputs, checkboxes, radio groups, dropdowns) both on the page and in a **Form Fields** sidebar, preserves AcroForm data on export, and offers an optional **Flatten forms** toggle.
+- **100% Local Offline Voice & Verbal Command Bar (`🎙️ Speak`):** Bundled quantized `whisper-tiny.en` + ONNX Runtime WebAssembly (`public/vendor/local-speech/`) running inside a Web Worker with automatic silence detection—transcribes spoken commands completely offline with zero cloud speech dependency.
+- **Streamlined 2-Column Studio UI:** Spacious PDF stage with 4 top tools (`Edit Text`, `Fill & Mark`, `Sign`, `Replace`), contextual sub-tools, `Examples ▾` popover, and a collapsible right panel (`Edit`, `Forms`, `Format`).
+- **Interactive AcroForm Filling & Flattening:** Auto-detects PDF form fields (text inputs, checkboxes, radio groups, dropdowns) on the page and in the **Forms** tab, preserves AcroForm data across text edits and export, and offers an optional **Lock / flatten fields** toggle.
 - **Signature Pad + Image Upload:** Draw, type in 3 styles, or upload PNG/JPG signatures with automatic white-background removal.
-- **Built-in Sample PDF:** Generates a 2-page fillable employment agreement in-browser so you can test all features without uploading a file.
+- **VMock / Resume Format Check & Auto-Fix:** Audits pure `#000000` ink, uniform body/heading font sizes, section heading spacing, bullet endings, and margins/fill, with one-click **Auto-Fix** (`check format` / `fix format`).
 - **Fallback Tiers for Difficult PDFs:** Automatic whiteout + text overlays when PDFium cannot rewrite rotated/XObject text, **Whiteout / Check / Highlight** tools for scanned PDFs, and 2× rasterized unlocked export for permissions-restricted PDFs.
-- **No-Node.js Windows Launcher:** Includes `serve.ps1` and `launch.bat` for running locally with built-in Windows PowerShell (`http://localhost:8765`) when Node.js is not installed.
+- **No-Node.js Windows Launcher:** Includes `serve.ps1` (with running-instance reuse & automatic free-port fallback) and `launch.bat`.
 
 ---
 
@@ -73,8 +74,8 @@ This starts a local static server and opens [http://localhost:8765](http://local
 | **Rotated Text, Form XObjects, or Unsupported Glyphs** | When `PdfiumTextEngine` cannot modify a text object directly, bulk **Find & Replace** and verbal `replace`/`delete` commands automatically fall back to placing a whiteout rectangle + replacement text layer at the PDF.js text coordinates. |
 | **Scanned / Image-Only PDFs** | Detected automatically on load (no OCR is performed). Use **Whiteout**, **Add Text**, **Check**, **Highlight**, and **Sign** to edit visually anywhere on the page. |
 | **Permissions-Restricted PDFs** | PDFs with an empty open-password and editing/copying restrictions load for editing; if standard export is blocked by encryption flags, export falls back to 2× page rasterization with placed edits composited onto an unlocked PDF. PDFs requiring a user open-password cannot be opened without the password. |
-| **Offline Usage Note** | On `codex`, the app requires no CDN at all. On `Antigravity`, core PDF rendering and PDFium WASM assets (`public/vendor/original-edit/`) are self-hosted, while `pdf-lib` (`1.17.1`) is loaded via jsDelivr CDN in `public/index.html` for AcroForm inspection/saving, the **Sample PDF** generator, and encrypted-PDF export fallback; PDF viewing and PDFium text editing still work if offline. |
-| **Voice Dictation Browser Support** | **Speak Command** uses the browser Web Speech API (`SpeechRecognition` / `webkitSpeechRecognition`), primarily supported in Chromium-based browsers (Chrome, Edge) over `localhost` or HTTPS. Typed verbal commands work in all modern browsers. |
+| **Offline Usage Note** | Both `codex` and `Antigravity` run **100% offline with zero runtime CDN requests** — PDF.js, PDFium WASM, `pdf-lib`, fallback TTF fonts, and the quantized `whisper-tiny.en` ONNX/WASM speech engine are all self-hosted under `public/vendor/`. |
+| **Offline Voice Recognition** | **🎙️ Speak** captures microphone audio locally (`getUserMedia` + `OfflineAudioContext` 16 kHz resampling) and transcribes English commands offline in-browser via Whisper WASM (`whisper-tiny.en`) with automatic silence stop (~1.15s). |
 
 ---
 
@@ -106,7 +107,7 @@ Click **Speak Command** or type into the command bar and press **Apply** (`Enter
 ## Project Structure
 
 ```text
-paperline-pdf-editor/
+verbal-pdf/
 ├── server.js                    # Node.js static server (serves public/ on 127.0.0.1:4173)
 ├── start-paperline.ps1          # Windows launcher for server.js
 ├── serve.ps1                    # Zero-dependency PowerShell static server (localhost:8765)
@@ -114,28 +115,35 @@ paperline-pdf-editor/
 ├── package.json                 # Package metadata & npm start script
 ├── ORIGINAL-TEXT-DEMO.md        # Notes on standalone original-text editing demo
 └── public/
-    ├── index.html               # VerbalPDF application shell (codex uses original green shell)
+    ├── index.html               # VerbalPDF 2-column studio shell (codex uses original green shell)
     ├── styles.css               # Studio layout & component styles
     ├── original-text-demo.html  # Standalone minimal original-text editing demo
     ├── js/
-    │   ├── app.js               # UI controller, PdfCanvas integration, voice recognition
+    │   ├── app.js               # UI controller, PdfCanvas integration, live form & voice wiring
     │   ├── pdf-engine.js        # PDFium bulk edit/unify, PDF.js fallback, AcroForm & encrypted export
-    │   ├── verbal-parser.js     # Natural-language command parser
-    │   ├── signature-pad.js     # Drawn, typed, and uploaded signature processor
+    │   ├── format-guard.js      # VMock / resume color, font-size, and section-spacing audit & auto-fix
+    │   ├── local-speech.js      # Local microphone recorder, VAD silence detector & 16 kHz resampler
+    │   ├── speech-worker.js     # Offline Web Worker running quantized whisper-tiny.en WASM
+    │   ├── verbal-parser.js     # Natural-language & spoken transcript command parser
+    │   ├── signature-pad.js     # Drawn, typed, uploaded signature & vector checkmark PNG generator
     │   └── sample-pdf.js        # In-browser fillable 2-page Sample PDF generator
-    └── vendor/original-edit/    # Self-hosted PdfCanvas, PDF.js worker, PDFium WASM, fonts & licenses
+    └── vendor/
+        ├── pdf-lib.min.js       # Self-hosted pdf-lib 1.17.1
+        ├── local-speech/        # Self-hosted Transformers.js, ONNX WASM & quantized whisper-tiny.en
+        └── original-edit/       # Self-hosted PdfCanvas, PDF.js worker, PDFium WASM, fonts & licenses
 ```
 
 ---
 
 ## Third-Party Libraries & Licenses
 
-Runtime vendor bundles and license notices are included under `public/vendor/original-edit/`:
+Runtime vendor bundles and license notices are included under `public/vendor/`:
 
 - **pdfcanvas** (`core.bundle.js`, `editor.bundle.js`) — MIT License ([`PDFCanvas-LICENSE.txt`](public/vendor/original-edit/licenses/PDFCanvas-LICENSE.txt))
 - **PDFium / `@embedpdf/pdfium`** (`pdfium.wasm`) — Apache-2.0 / BSD-style License ([`PDFium-LICENSE.txt`](public/vendor/original-edit/licenses/PDFium-LICENSE.txt), [`PDFium-WASM-APACHE-2.0.txt`](public/vendor/original-edit/licenses/PDFium-WASM-APACHE-2.0.txt))
 - **PDF.js** (`pdf.worker.min.js`) — Apache-2.0 License ([`PDFjs-LICENSE.txt`](public/vendor/original-edit/licenses/PDFjs-LICENSE.txt))
-- **pdf-lib** — MIT License ([`pdf-lib-LICENSE.md`](public/vendor/original-edit/licenses/pdf-lib-LICENSE.md))
+- **pdf-lib** (`pdf-lib.min.js`) — MIT License ([`pdf-lib-LICENSE.md`](public/vendor/original-edit/licenses/pdf-lib-LICENSE.md))
+- **Transformers.js (`@xenova/transformers`)** — Apache-2.0 License; **ONNX Runtime Web** & **OpenAI Whisper (`whisper-tiny.en`)** — MIT License
 - **Fallback Fonts** (`Liberation Sans`, `Work Sans`) — See [`LICENSE-Liberation.txt`](public/vendor/original-edit/fonts/LICENSE-Liberation.txt) and [`LICENSE-WorkSans.txt`](public/vendor/original-edit/fonts/LICENSE-WorkSans.txt)
 ---
 

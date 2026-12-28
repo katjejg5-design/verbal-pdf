@@ -10,6 +10,9 @@ const types = {
   '.js': 'text/javascript; charset=utf-8',
   '.mjs': 'text/javascript; charset=utf-8',
   '.wasm': 'application/wasm',
+  '.onnx': 'application/octet-stream',
+  '.ttf': 'font/ttf',
+  '.otf': 'font/otf',
   '.json': 'application/json; charset=utf-8'
 };
 
