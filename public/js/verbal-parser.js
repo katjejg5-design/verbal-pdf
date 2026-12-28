@@ -32,9 +32,19 @@ window.VerbalCommandParser = (() => {
       .replace(/[“”]/g, '"')
       .replace(/[‘’]/g, "'");
 
-    // Spoken transcripts often include trailing punctuation like "." or "!"
+    // Spoken transcripts often include trailing punctuation, filler prefixes, or word numbers
     if (fromSpeech || !/["']\s*$/.test(cleaned)) {
-      cleaned = cleaned.replace(/[.!?。！？]+$/g, "").trim();
+      cleaned = cleaned.replace(/[.!?。！？,，]+$/g, "").trim();
+    }
+    if (fromSpeech) {
+      cleaned = cleaned.replace(/^(?:please|okay|ok|hey|can you|could you)\s+/i, "").trim();
+      const wordNums = {
+        one: "1", two: "2", three: "3", four: "4", five: "5",
+        six: "6", seven: "7", eight: "8", nine: "9", ten: "10",
+      };
+      cleaned = cleaned.replace(/\bpage\s+(one|two|three|four|five|six|seven|eight|nine|ten)\b/gi, (_, w) => {
+        return `page ${wordNums[w.toLowerCase()] || w}`;
+      });
     }
 
     const { text, pageIndex } = extractPageModifier(cleaned);

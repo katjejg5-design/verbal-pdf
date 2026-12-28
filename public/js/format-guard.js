@@ -1,5 +1,5 @@
 import { PdfiumTextEngine } from "../vendor/original-edit/core.bundle.js";
-import { VENDOR_PATHS } from "./pdf-engine.js";
+import { VENDOR_PATHS, getCurrentPdfBytesPreservingForms } from "./pdf-engine.js";
 
 function isNearBlackHex(hex) {
   const clean = (hex || "#000000").replace("#", "");
@@ -104,11 +104,13 @@ function modeString(strs, fallback = "helvetica") {
  * Inspects the current document (PDFium text runs + PdfCanvas placed objects)
  * against VMock Presentation / Format Standards.
  */
-export async function auditDocumentFormat(core, { allowBlueLinks = true } = {}) {
+export async function auditDocumentFormat(core, { allowBlueLinks = true, formFields = [], formValues = {} } = {}) {
   const pages = core.getPages();
   if (!pages.length) return null;
 
-  const sourceBytes = await core.exportPdf().catch(() => core.getSourceBytes());
+  const sourceBytes = await getCurrentPdfBytesPreservingForms(core, { formFields, formValues }).catch(() =>
+    core.getSourceBytes()
+  );
   if (!sourceBytes) return null;
 
   let engine;
@@ -342,8 +344,8 @@ export async function auditDocumentFormat(core, { allowBlueLinks = true } = {}) 
  * 3) Minor body font-size drift -> dominant bodyFontSize
  * 4) Uneven vertical section spacing -> uniform before/after gaps via PDFium matrix shift
  */
-export async function autoFixDocumentFormat(core, { allowBlueLinks = true } = {}) {
-  const audit = await auditDocumentFormat(core, { allowBlueLinks });
+export async function autoFixDocumentFormat(core, { allowBlueLinks = true, formFields = [], formValues = {} } = {}) {
+  const audit = await auditDocumentFormat(core, { allowBlueLinks, formFields, formValues });
   if (!audit) return { fixed: false, summary: "No document loaded." };
 
   const actions = [];
@@ -368,7 +370,9 @@ export async function autoFixDocumentFormat(core, { allowBlueLinks = true } = {}
   if (placedFixed > 0) actions.push(`normalized ${placedFixed} added text box(es)`);
 
   // 2. Apply PDFium color, size, and section-spacing repairs
-  const sourceBytes = await core.exportPdf().catch(() => core.getSourceBytes());
+  const sourceBytes = await getCurrentPdfBytesPreservingForms(core, { formFields, formValues }).catch(() =>
+    core.getSourceBytes()
+  );
   let engine;
   let updatedBytes = null;
   let colorFixed = 0;

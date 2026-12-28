@@ -292,8 +292,27 @@ export async function findFallbackTextMatches(pdfJsDoc, pages, query, { pageInde
  * and falls back automatically to whiteout + text objects for any runs that
  * PDFium could not modify (e.g., rotated text, Form XObjects, or unsupported glyphs).
  */
-export async function replaceTextWithFallback(core, { find, replace, pageIndex = null, caseSensitive = false, strictBlack = true }) {
-  const sourceBytes = await core.exportPdf();
+/**
+ * Safely snapshots current PDF bytes while preserving interactive AcroForm fields
+ * (unlike core.exportPdf(), whose copyPages step strips the AcroForm dictionary).
+ */
+export async function getCurrentPdfBytesPreservingForms(core, { formFields = [], formValues = {} } = {}) {
+  if (formFields && formFields.length > 0 && window.PDFLib) {
+    const res = await exportHybridPdf(core, {
+      formFields,
+      formValues,
+      flattenForms: false,
+    });
+    return res.bytes;
+  }
+  return await core.exportPdf();
+}
+
+export async function replaceTextWithFallback(
+  core,
+  { find, replace, pageIndex = null, caseSensitive = false, strictBlack = true, formFields = [], formValues = {} }
+) {
+  const sourceBytes = await getCurrentPdfBytesPreservingForms(core, { formFields, formValues });
   const escaped = find.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+");
   const rx = new RegExp(escaped, caseSensitive ? "g" : "ig");
 
@@ -464,8 +483,11 @@ export async function replaceTextWithFallback(core, { find, replace, pageIndex =
   };
 }
 
-export async function insertAroundWithPdfium(core, { anchor, insertText, position = "after", pageIndex = null, strictBlack = true }) {
-  const sourceBytes = await core.exportPdf();
+export async function insertAroundWithPdfium(
+  core,
+  { anchor, insertText, position = "after", pageIndex = null, strictBlack = true, formFields = [], formValues = {} }
+) {
+  const sourceBytes = await getCurrentPdfBytesPreservingForms(core, { formFields, formValues });
   const escaped = anchor.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+");
   const rx = new RegExp(escaped, "i");
 
@@ -507,8 +529,8 @@ export async function insertAroundWithPdfium(core, { anchor, insertText, positio
   }
 }
 
-export async function unifyFontsWithPdfium(core, targetFont) {
-  const sourceBytes = await core.exportPdf();
+export async function unifyFontsWithPdfium(core, targetFont, { formFields = [], formValues = {} } = {}) {
+  const sourceBytes = await getCurrentPdfBytesPreservingForms(core, { formFields, formValues });
   let engine;
   try {
     engine = await PdfiumTextEngine.create(

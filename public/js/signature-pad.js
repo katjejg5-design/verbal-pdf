@@ -169,9 +169,27 @@ window.SignaturePadController = (() => {
     }
   }
 
+  function renderCheckmarkPng(color = "#000000") {
+    const canvas = document.createElement("canvas");
+    canvas.width = 64;
+    canvas.height = 64;
+    const ctx = canvas.getContext("2d");
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 7.5;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.beginPath();
+    ctx.moveTo(12, 34);
+    ctx.lineTo(27, 49);
+    ctx.lineTo(53, 15);
+    ctx.stroke();
+    return canvas.toDataURL("image/png");
+  }
+
   return {
     initDrawPad,
     renderTypedSignature,
     processUploadedImage,
+    renderCheckmarkPng,
   };
 })();

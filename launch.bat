@@ -1,5 +1,5 @@
 @echo off
 title VerbalPDF Local Server
-echo Starting VerbalPDF on http://localhost:8765 ...
+echo Starting VerbalPDF ...
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0serve.ps1" -OpenBrowser
-pause
+if errorlevel 1 pause
