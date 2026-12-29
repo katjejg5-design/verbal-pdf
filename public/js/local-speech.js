@@ -1,13 +1,17 @@
 /**
  * LocalSpeechRecognizer: 100% offline/local browser speech-to-text controller.
- * Captures microphone audio via Web Audio / MediaRecorder with automatic
- * end-of-speech silence detection, resamples to 16 kHz mono PCM locally,
- * and transcribes using a local Whisper WASM Web Worker (zero network needed).
+ * - Captures lossless raw Float32 PCM via AudioWorklet (bypassing lossy Opus MediaRecorder
+ *   and aggressive browser noiseSuppression that clips initial command consonants)
+ * - Keeps a 350 ms rolling pre-speech ring buffer so the first syllable ("Replace", "把")
+ *   is never truncated
+ * - Uses adaptive ambient noise-floor VAD + 75 Hz high-pass rumble removal + 16 kHz resampling
+ * - Transcribes locally in speech-worker.js using quantized multilingual whisper-base
  */
 export class LocalSpeechRecognizer {
-  constructor({ onStatus, onVolume } = {}) {
+  constructor({ onStatus, onVolume, onReady } = {}) {
     this.onStatus = onStatus || (() => {});
     this.onVolume = onVolume || (() => {});
+    this.onReady = onReady || (() => {});
     this.worker = null;
     this.workerReady = false;
     this.pendingJobs = new Map();
@@ -15,12 +19,12 @@ export class LocalSpeechRecognizer {
 
     this.recording = false;
     this.mediaStream = null;
-    this.mediaRecorder = null;
     this.audioCtx = null;
-    this.rafId = null;
+    this.workletNode = null;
+    this.scriptNode = null;
+    this.silentGain = null;
     this.maxTimer = null;
-    this.chunks = [];
-    this._stopResolver = null;
+    this._finishCapture = null;
   }
 
   _ensureWorker() {
@@ -30,6 +34,7 @@ export class LocalSpeechRecognizer {
       const msg = e.data || {};
       if (msg.type === "ready") {
         this.workerReady = true;
+        this.onReady({ model: msg.model || "whisper-base", threads: msg.threads || 1 });
       } else if (msg.type === "status") {
         this.onStatus(msg.stage, msg.message);
       } else if (msg.type === "progress") {
@@ -65,18 +70,35 @@ export class LocalSpeechRecognizer {
   stopRecording() {
     if (!this.recording) return;
     this.recording = false;
-    cancelAnimationFrame(this.rafId);
-    clearTimeout(this.maxTimer);
-    try {
-      if (this.mediaRecorder && this.mediaRecorder.state !== "inactive") {
-        this.mediaRecorder.stop();
-      }
-    } catch {}
+    if (this._finishCapture) {
+      const fn = this._finishCapture;
+      this._finishCapture = null;
+      fn();
+    }
   }
 
   _cleanupAudio() {
-    cancelAnimationFrame(this.rafId);
     clearTimeout(this.maxTimer);
+    this.maxTimer = null;
+    try {
+      if (this.workletNode) {
+        this.workletNode.port.onmessage = null;
+        this.workletNode.disconnect();
+      }
+    } catch {}
+    try {
+      if (this.scriptNode) {
+        this.scriptNode.onaudioprocess = null;
+        this.scriptNode.disconnect();
+      }
+    } catch {}
+    try {
+      if (this.silentGain) this.silentGain.disconnect();
+    } catch {}
+    this.workletNode = null;
+    this.scriptNode = null;
+    this.silentGain = null;
+
     if (this.mediaStream) {
       this.mediaStream.getTracks().forEach((t) => t.stop());
       this.mediaStream = null;
@@ -85,26 +107,60 @@ export class LocalSpeechRecognizer {
       this.audioCtx.close().catch(() => {});
       this.audioCtx = null;
     }
-    this.mediaRecorder = null;
   }
 
-  async transcribeFloat32Samples(samples16k) {
+  /**
+   * Gentle 1st-order 75 Hz high-pass filter to strip DC offset and low-frequency
+   * desk/fan rumble without distorting speech consonants (100 Hz - 8000 Hz).
+   */
+  static applyHighPass75Hz(samples, sampleRate = 16000) {
+    if (!samples || samples.length < 2) return samples;
+    const rc = 1 / (2 * Math.PI * 75);
+    const dt = 1 / sampleRate;
+    const alpha = rc / (rc + dt);
+    const out = new Float32Array(samples.length);
+    out[0] = samples[0];
+    let prevIn = samples[0];
+    let prevOut = samples[0];
+    for (let i = 1; i < samples.length; i++) {
+      const curIn = samples[i];
+      prevOut = alpha * (prevOut + curIn - prevIn);
+      prevIn = curIn;
+      out[i] = prevOut;
+    }
+    return out;
+  }
+
+  async transcribeFloat32Samples(samples16k, { language = "english" } = {}) {
     const worker = this._ensureWorker();
-    const peak = samples16k.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
-    if (peak < 0.004) {
+    const filtered = LocalSpeechRecognizer.applyHighPass75Hz(samples16k, 16000);
+
+    let peak = 0;
+    for (let i = 0; i < filtered.length; i++) {
+      const a = Math.abs(filtered[i]);
+      if (a > peak) peak = a;
+    }
+    if (peak < 0.0035) {
       return "";
     }
-    // Normalize quiet microphone input for better Whisper recognition
-    const normalized = new Float32Array(samples16k.length);
-    const gain = peak < 0.65 ? Math.min(12, 0.78 / peak) : 1;
-    for (let i = 0; i < samples16k.length; i++) {
-      normalized[i] = Math.max(-1, Math.min(1, samples16k[i] * gain));
+
+    // Add 160 ms of clean leading and trailing silence padding (2,560 samples @ 16 kHz)
+    // so Whisper's 30s Mel-spectrogram attention never clips boundary tokens, and normalize peak to 0.82.
+    const padSamples = 2560;
+    const gain = peak < 0.72 ? Math.min(14, 0.82 / peak) : 0.88 / peak;
+    const padded = new Float32Array(filtered.length + padSamples * 2);
+    for (let i = 0; i < filtered.length; i++) {
+      padded[padSamples + i] = Math.max(-1, Math.min(1, filtered[i] * gain));
     }
 
+    const langParam = !language || language === "auto" ? null : language;
     const id = `job_${++this.jobSeq}`;
     const rawText = await new Promise((resolve, reject) => {
       this.pendingJobs.set(id, { resolve, reject });
-      worker.postMessage({ type: "transcribe", id, audio: normalized }, [normalized.buffer]);
+      worker.postMessage(
+        { type: "transcribe", id, audio: padded, language: langParam },
+        [padded.buffer]
+      );
     });
 
     return LocalSpeechRecognizer.cleanWhisperTranscript(rawText);
@@ -112,12 +168,19 @@ export class LocalSpeechRecognizer {
 
   static cleanWhisperTranscript(raw) {
     return String(raw || "")
-      .replace(/\[[^\]]*\]|\([^)]*\)/g, " ") // remove [BLANK_AUDIO], (music), (clicking)
+      .replace(/\[[^\]]*\]|\([^)]*\)|♪[^♪]*♪/g, " ") // remove [BLANK_AUDIO], (music), (clicking)
+      .replace(/^(?:Thank you\.?|Thanks for watching\.?|Subtitles by .*|字幕.*)$/i, "")
       .replace(/\s+/g, " ")
       .trim();
   }
 
-  async listenOnce({ silenceMs = 1150, maxDurationMs = 12000, noSpeechTimeoutMs = 6000 } = {}) {
+  async listenOnce({
+    language = "english",
+    silenceMs = 1250,
+    preRollMs = 360,
+    maxDurationMs = 14000,
+    noSpeechTimeoutMs = 6500,
+  } = {}) {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       throw new Error("Microphone access is not available in this browser context.");
     }
@@ -125,113 +188,188 @@ export class LocalSpeechRecognizer {
     // Warm up the local model worker in parallel while capturing mic audio
     this.preload();
 
-    this.chunks = [];
+    // Disable browser noiseSuppression so initial plosives/fricatives ("replace", "sign", "check")
+    // are not eaten by WebRTC voice gating; keep echoCancellation + autoGainControl enabled.
     this.mediaStream = await navigator.mediaDevices.getUserMedia({
       audio: {
         channelCount: 1,
         echoCancellation: true,
-        noiseSuppression: true,
+        noiseSuppression: false,
         autoGainControl: true,
       },
     });
 
     this.recording = true;
     this.audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    if (this.audioCtx.state === "suspended") {
+      await this.audioCtx.resume().catch(() => {});
+    }
+    const nativeRate = this.audioCtx.sampleRate || 48000;
     const source = this.audioCtx.createMediaStreamSource(this.mediaStream);
-    const analyser = this.audioCtx.createAnalyser();
-    analyser.fftSize = 1024;
-    source.connect(analyser);
 
-    const timeData = new Float32Array(analyser.fftSize);
+    // Silent sink keeps the Web Audio graph pulling blocks without speaker feedback
+    this.silentGain = this.audioCtx.createGain();
+    this.silentGain.gain.value = 0;
+    this.silentGain.connect(this.audioCtx.destination);
+
+    const maxPreRollSamples = Math.ceil((nativeRate * preRollMs) / 1000);
+    const preRollQueue = [];
+    let preRollSampleCount = 0;
+
+    const activeChunks = [];
+    let activeSampleCount = 0;
+
     let heardSpeech = false;
-    let speechFrames = 0;
-    let lastVoiceAt = performance.now();
-    const startedAt = lastVoiceAt;
+    let consecutiveVoiceBlocks = 0;
+    let noiseFloor = 0.005;
+    let noiseBlocksSeen = 0;
+    const startedAt = performance.now();
+    let lastVoiceAt = startedAt;
 
-    const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
-      ? "audio/webm;codecs=opus"
-      : MediaRecorder.isTypeSupported("audio/webm")
-      ? "audio/webm"
-      : "";
-
-    this.mediaRecorder = mimeType
-      ? new MediaRecorder(this.mediaStream, { mimeType })
-      : new MediaRecorder(this.mediaStream);
-
-    this.mediaRecorder.ondataavailable = (ev) => {
-      if (ev.data && ev.data.size > 0) this.chunks.push(ev.data);
-    };
-
-    const blobPromise = new Promise((resolve, reject) => {
-      this.mediaRecorder.onstop = () => {
-        const blob = new Blob(this.chunks, { type: this.mediaRecorder?.mimeType || "audio/webm" });
-        resolve({ blob, heardSpeech });
+    const capturePromise = new Promise((resolve) => {
+      this._finishCapture = () => {
+        resolve({ heardSpeech, activeChunks, activeSampleCount, preRollQueue, preRollSampleCount });
       };
-      this.mediaRecorder.onerror = (e) => reject(e.error || new Error("Audio recorder error"));
     });
 
-    this.mediaRecorder.start(100);
-    this.onStatus("listening", "Listening locally... speak your command (click again when done).");
-
-    const monitor = () => {
+    const onPcmBlock = (pcmBlock, rms) => {
       if (!this.recording) return;
-      analyser.getFloatTimeDomainData(timeData);
-      let sumSq = 0;
-      for (let i = 0; i < timeData.length; i++) sumSq += timeData[i] * timeData[i];
-      const rms = Math.sqrt(sumSq / timeData.length);
       this.onVolume(rms);
 
       const now = performance.now();
-      if (rms > 0.016) {
-        speechFrames += 1;
-        if (speechFrames >= 3) heardSpeech = true;
-        lastVoiceAt = now;
-      } else if (heardSpeech && now - lastVoiceAt >= silenceMs) {
-        this.stopRecording();
-        return;
-      } else if (!heardSpeech && now - startedAt >= noSpeechTimeoutMs) {
-        this.stopRecording();
-        return;
+
+      // Adaptively track ambient room noise floor before speech starts
+      if (!heardSpeech && noiseBlocksSeen < 35 && rms < 0.025) {
+        noiseFloor = noiseBlocksSeen === 0 ? rms : noiseFloor * 0.85 + rms * 0.15;
+        noiseBlocksSeen += 1;
       }
-      this.rafId = requestAnimationFrame(monitor);
+
+      const voiceThreshold = Math.max(0.012, Math.min(0.036, noiseFloor * 2.65));
+
+      if (!heardSpeech) {
+        // Keep rolling 360 ms pre-speech buffer so word onset is never clipped
+        preRollQueue.push(pcmBlock);
+        preRollSampleCount += pcmBlock.length;
+        while (preRollSampleCount - preRollQueue[0].length >= maxPreRollSamples && preRollQueue.length > 1) {
+          const dropped = preRollQueue.shift();
+          preRollSampleCount -= dropped.length;
+        }
+
+        if (rms >= voiceThreshold) {
+          consecutiveVoiceBlocks += 1;
+          if (consecutiveVoiceBlocks >= 2) {
+            heardSpeech = true;
+            lastVoiceAt = now;
+            // Flush entire 360 ms pre-roll into active recording!
+            while (preRollQueue.length > 0) {
+              const blk = preRollQueue.shift();
+              activeChunks.push(blk);
+              activeSampleCount += blk.length;
+            }
+            preRollSampleCount = 0;
+          }
+        } else {
+          consecutiveVoiceBlocks = 0;
+          if (now - startedAt >= noSpeechTimeoutMs) {
+            this.stopRecording();
+          }
+        }
+      } else {
+        activeChunks.push(pcmBlock);
+        activeSampleCount += pcmBlock.length;
+
+        if (rms >= voiceThreshold * 0.82) {
+          lastVoiceAt = now;
+        } else if (now - lastVoiceAt >= silenceMs) {
+          this.stopRecording();
+        }
+      }
     };
-    this.rafId = requestAnimationFrame(monitor);
+
+    // Prefer modern AudioWorklet; fall back cleanly to ScriptProcessorNode if blocked
+    let attachedWorklet = false;
+    if (this.audioCtx.audioWorklet) {
+      try {
+        await this.audioCtx.audioWorklet.addModule("./js/pcm-capture-worklet.js");
+        this.workletNode = new AudioWorkletNode(this.audioCtx, "verbal-pcm-capture");
+        this.workletNode.port.onmessage = (ev) => {
+          const { pcm, rms } = ev.data || {};
+          if (pcm) onPcmBlock(pcm instanceof Float32Array ? pcm : new Float32Array(pcm), rms || 0);
+        };
+        source.connect(this.workletNode);
+        this.workletNode.connect(this.silentGain);
+        attachedWorklet = true;
+      } catch (err) {
+        console.warn("AudioWorklet fallback to ScriptProcessorNode:", err);
+      }
+    }
+
+    if (!attachedWorklet) {
+      this.scriptNode = this.audioCtx.createScriptProcessor(1024, 1, 1);
+      this.scriptNode.onaudioprocess = (ev) => {
+        const input = ev.inputBuffer.getChannelData(0);
+        const copy = new Float32Array(input.length);
+        let sumSq = 0;
+        for (let i = 0; i < input.length; i++) {
+          copy[i] = input[i];
+          sumSq += input[i] * input[i];
+        }
+        onPcmBlock(copy, Math.sqrt(sumSq / copy.length));
+      };
+      source.connect(this.scriptNode);
+      this.scriptNode.connect(this.silentGain);
+    }
+
+    this.onStatus("listening", "Listening locally... speak your command, then pause ~1s (or click Stop).");
 
     this.maxTimer = setTimeout(() => {
       if (this.recording) this.stopRecording();
     }, maxDurationMs);
 
-    let recorded;
+    let captured;
     try {
-      recorded = await blobPromise;
+      captured = await capturePromise;
     } finally {
       this._cleanupAudio();
     }
 
-    if (!recorded.blob || recorded.blob.size < 200) {
+    // If user clicked Stop manually before VAD crossed 2 blocks, still inspect pre-roll
+    const chunksToUse =
+      captured.activeSampleCount > 0 ? captured.activeChunks : captured.preRollQueue;
+    const totalSamples =
+      captured.activeSampleCount > 0 ? captured.activeSampleCount : captured.preRollSampleCount;
+
+    if (!totalSamples || totalSamples < nativeRate * 0.18) {
       return "";
     }
 
-    this.onStatus("decoding", "Processing audio locally...");
-    const arrayBuf = await recorded.blob.arrayBuffer();
-    const decodeCtx = new (window.AudioContext || window.webkitAudioContext)();
-    let audioBuffer;
-    try {
-      audioBuffer = await decodeCtx.decodeAudioData(arrayBuf);
-    } finally {
-      decodeCtx.close().catch(() => {});
+    this.onStatus("decoding", "Processing raw audio locally...");
+    const mergedNative = new Float32Array(totalSamples);
+    let writePos = 0;
+    for (const chunk of chunksToUse) {
+      mergedNative.set(chunk, writePos);
+      writePos += chunk.length;
     }
 
+    // Resample cleanly from native microphone rate (e.g. 48 kHz) to 16 kHz mono PCM
     const targetRate = 16000;
-    const frameCount = Math.max(1, Math.ceil(audioBuffer.duration * targetRate));
-    const offlineCtx = new OfflineAudioContext(1, frameCount, targetRate);
-    const bufSrc = offlineCtx.createBufferSource();
-    bufSrc.buffer = audioBuffer;
-    bufSrc.connect(offlineCtx.destination);
-    bufSrc.start(0);
-    const rendered = await offlineCtx.startRendering();
-    const pcm16k = rendered.getChannelData(0);
+    let pcm16k;
+    if (nativeRate === targetRate) {
+      pcm16k = mergedNative;
+    } else {
+      const durationSec = mergedNative.length / nativeRate;
+      const frameCount = Math.max(1, Math.ceil(durationSec * targetRate));
+      const offlineCtx = new OfflineAudioContext(1, frameCount, targetRate);
+      const srcBuf = offlineCtx.createBuffer(1, mergedNative.length, nativeRate);
+      srcBuf.copyToChannel(mergedNative, 0);
+      const bufSrc = offlineCtx.createBufferSource();
+      bufSrc.buffer = srcBuf;
+      bufSrc.connect(offlineCtx.destination);
+      bufSrc.start(0);
+      const rendered = await offlineCtx.startRendering();
+      pcm16k = rendered.getChannelData(0);
+    }
 
-    return await this.transcribeFloat32Samples(pcm16k);
+    return await this.transcribeFloat32Samples(pcm16k, { language });
   }
 }

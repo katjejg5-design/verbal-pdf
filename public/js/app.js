@@ -12,6 +12,7 @@ import {
 } from "./pdf-engine.js";
 import { auditDocumentFormat, autoFixDocumentFormat } from "./format-guard.js";
 import { LocalSpeechRecognizer } from "./local-speech.js";
+import { buildPdfSpeechIndex, resolveSpokenCommandAgainstPdf } from "./speech-matcher.js";
 
 (() => {
   const $ = (id) => document.getElementById(id);
@@ -30,11 +31,17 @@ import { LocalSpeechRecognizer } from "./local-speech.js";
   // Verbal / Voice Controls
   const voiceMicBtn = $("voice-mic-btn");
   const voiceMicLabel = $("voice-mic-label");
+  const speechLangSelect = $("speech-lang-select");
   const verbalInput = $("verbal-command-input");
   const runVerbalBtn = $("run-verbal-btn");
   const examplesToggleBtn = $("examples-toggle-btn");
   const examplesPopover = $("examples-popover");
   const verbalHelpBtn = $("verbal-help-btn");
+  const voiceConfirmBar = $("voice-confirm-bar");
+  const voiceConfirmText = $("voice-confirm-text");
+  const voiceConfirmApply = $("voice-confirm-apply");
+  const voiceConfirmEdit = $("voice-confirm-edit");
+  const voiceConfirmDismiss = $("voice-confirm-dismiss");
 
   // Status Banner
   const statusBanner = $("status-banner");
@@ -125,6 +132,20 @@ import { LocalSpeechRecognizer } from "./local-speech.js";
   let isLoadingPdf = false;
   let isCommittingInlineEdit = false;
   let inlineCommitTimer = null;
+  let cachedSpeechIndex = null;
+  let pendingConfirmCommand = null;
+
+  function hideVoiceConfirmBar() {
+    pendingConfirmCommand = null;
+    voiceConfirmBar?.classList.add("hidden");
+  }
+
+  async function getOrBuildSpeechIndex() {
+    if (cachedSpeechIndex) return cachedSpeechIndex;
+    if (!core.getState().pageCount) return { linesByPage: new Map(), formFields: [] };
+    cachedSpeechIndex = await buildPdfSpeechIndex(core, formFields);
+    return cachedSpeechIndex;
+  }
 
   function clonePageObjects(canvasCore) {
     if (!canvasCore?.pages) return [];
@@ -438,6 +459,8 @@ import { LocalSpeechRecognizer } from "./local-speech.js";
       }
       fileName = name;
       docFilename.textContent = name;
+      cachedSpeechIndex = null;
+      hideVoiceConfirmBar();
       dropzoneEmpty.classList.add("hidden");
       pdfSurface.classList.remove("hidden");
 
@@ -1533,9 +1556,13 @@ import { LocalSpeechRecognizer } from "./local-speech.js";
     helpModal.classList.remove("hidden");
   });
 
-  // Verbal Command Execution
-  async function executeVerbalCommand(raw, { fromSpeech = false } = {}) {
-    const cmd = window.VerbalCommandParser.parse(raw, { fromSpeech });
+  // Verbal Command Execution (with PDF-Vocabulary Fuzzy Snapping & 1-Click Confirmation)
+  async function executeVerbalCommand(
+    raw,
+    { fromSpeech = false, preParsedCommand = null, skipFuzzy = false } = {}
+  ) {
+    hideVoiceConfirmBar();
+    let cmd = preParsedCommand || window.VerbalCommandParser.parse(raw, { fromSpeech });
     if (cmd.type === "empty") return;
 
     if (cmd.type === "undo") return doUndo();
@@ -1548,6 +1575,67 @@ import { LocalSpeechRecognizer } from "./local-speech.js";
       return;
     }
 
+    if (cmd.type === "unknown") {
+      if (fromSpeech) {
+        verbalInput.value = raw;
+        verbalInput.focus();
+        showStatus(
+          `Heard "${raw}" — edit in the command bar above (e.g. replace "..." with "...") and press Enter.`,
+          "info",
+          "VOICE"
+        );
+      } else {
+        showStatus(
+          `Didn't recognize "${raw}". Click "Examples ▾" to see supported commands.`,
+          "error",
+          "COMMAND"
+        );
+      }
+      return;
+    }
+
+    let snapNote = "";
+    const needsDocTarget = [
+      "replace",
+      "delete_text",
+      "insert_around",
+      "highlight",
+      "fill_field",
+      "check_field",
+    ].includes(cmd.type);
+
+    if (!skipFuzzy && needsDocTarget) {
+      const speechIndex = await getOrBuildSpeechIndex();
+      const resolved = resolveSpokenCommandAgainstPdf(cmd, speechIndex);
+      if (resolved.snaps.length > 0) {
+        const s0 = resolved.snaps[0];
+        snapNote = ` (matched "${s0.from}" → "${s0.to}")`;
+      }
+
+      if (fromSpeech && resolved.confidence === "medium") {
+        // Medium confidence fuzzy match: pre-fill command input and offer 1-click confirmation
+        pendingConfirmCommand = resolved;
+        if (resolved.formatted) {
+          verbalInput.value = resolved.formatted;
+        }
+        const snapSummary =
+          resolved.snaps.length > 0
+            ? `Heard "${resolved.snaps[0].from}" → matched "${resolved.snaps[0].to}" in PDF.`
+            : `Confirm voice command: ${resolved.formatted || raw}`;
+        if (voiceConfirmText && voiceConfirmBar) {
+          voiceConfirmText.textContent = `${snapSummary} Run ${resolved.formatted}?`;
+          voiceConfirmBar.classList.remove("hidden");
+        }
+        showStatus(`${snapSummary} Click "✓ Apply" to run or "✎ Edit" to adjust.`, "info", "CONFIRM");
+        return;
+      }
+
+      cmd = resolved.command;
+      if (fromSpeech && resolved.formatted) {
+        verbalInput.value = resolved.formatted;
+      }
+    }
+
     switch (cmd.type) {
       case "replace": {
         const outcome = await runBulkReplace({
@@ -1556,10 +1644,15 @@ import { LocalSpeechRecognizer } from "./local-speech.js";
           pageIndex: cmd.pageIndex,
         });
         if (outcome.total > 0) {
+          if (fromSpeech) verbalInput.value = "";
           logAction("REPLACE", `"${cmd.find}" → "${cmd.replace}" (${outcome.total}x)`);
-          showStatus(`Replaced "${cmd.find}" with "${cmd.replace}" (${outcome.total}x).`, "success", "EDITED");
+          showStatus(
+            `Replaced "${cmd.find}" with "${cmd.replace}" (${outcome.total}x)${snapNote}.`,
+            "success",
+            "EDITED"
+          );
         } else {
-          showStatus(`Could not find "${cmd.find}".`, "error", "NOT FOUND");
+          showStatus(`Could not find "${cmd.find}" in this PDF.`, "error", "NOT FOUND");
         }
         break;
       }
@@ -1570,8 +1663,9 @@ import { LocalSpeechRecognizer } from "./local-speech.js";
           pageIndex: cmd.pageIndex,
         });
         if (outcome.total > 0) {
+          if (fromSpeech) verbalInput.value = "";
           logAction("DELETE", `Deleted "${cmd.find}" (${outcome.total}x)`);
-          showStatus(`Deleted "${cmd.find}" (${outcome.total}x).`, "success", "DELETED");
+          showStatus(`Deleted "${cmd.find}" (${outcome.total}x)${snapNote}.`, "success", "DELETED");
         } else {
           showStatus(`Could not find "${cmd.find}" to delete.`, "error", "NOT FOUND");
         }
@@ -1586,6 +1680,7 @@ import { LocalSpeechRecognizer } from "./local-speech.js";
           formValues,
         });
         if (res.changed > 0 && res.bytes) {
+          if (fromSpeech) verbalInput.value = "";
           if (priorSnap) {
             docUndoBytesStack.push(priorSnap);
             docRedoBytesStack = [];
@@ -1597,13 +1692,18 @@ import { LocalSpeechRecognizer } from "./local-speech.js";
             silent: true,
           });
           logAction("INSERT", `Inserted "${cmd.insertText}" ${cmd.position} "${cmd.anchor}"`);
-          showStatus(`Inserted "${cmd.insertText}" ${cmd.position} "${cmd.anchor}".`, "success", "INSERTED");
+          showStatus(
+            `Inserted "${cmd.insertText}" ${cmd.position} "${cmd.anchor}"${snapNote}.`,
+            "success",
+            "INSERTED"
+          );
         } else {
           showStatus(`Could not find anchor "${cmd.anchor}".`, "error", "NOT FOUND");
         }
         break;
       }
       case "unify_font":
+        if (fromSpeech) verbalInput.value = "";
         await handleUnifyFont(cmd.font);
         break;
       case "highlight": {
@@ -1628,12 +1728,14 @@ import { LocalSpeechRecognizer } from "./local-speech.js";
             strokeWidth: 0,
           });
         }
+        if (fromSpeech) verbalInput.value = "";
         logAction("HIGHLIGHT", `Highlighted "${cmd.find}" (${matches.length}x)`);
         setMode("select", "fill");
-        showStatus(`Highlighted "${cmd.find}" (${matches.length}x).`, "success", "HIGHLIGHTED");
+        showStatus(`Highlighted "${cmd.find}" (${matches.length}x)${snapNote}.`, "success", "HIGHLIGHTED");
         break;
       }
       case "check_format": {
+        if (fromSpeech) verbalInput.value = "";
         switchDrawerTab("format");
         const rep = await runFormatAudit({ syncToolStyle: false });
         if (rep) {
@@ -1648,14 +1750,16 @@ import { LocalSpeechRecognizer } from "./local-speech.js";
         break;
       }
       case "fix_format":
+        if (fromSpeech) verbalInput.value = "";
         switchDrawerTab("format");
         await runFormatAutoFix();
         break;
       case "fill_field": {
         const target = setFormField(cmd.field, cmd.value);
         if (target) {
+          if (fromSpeech) verbalInput.value = "";
           core.goToPage(target.pageIndex || 0);
-          showStatus(`Filled "${target.name}" with "${cmd.value}".`, "success", "FORM");
+          showStatus(`Filled "${target.name}" with "${cmd.value}"${snapNote}.`, "success", "FORM");
         } else {
           showStatus(`No form field matching "${cmd.field}" found.`, "error", "NO FIELD");
         }
@@ -1664,14 +1768,20 @@ import { LocalSpeechRecognizer } from "./local-speech.js";
       case "check_field": {
         const target = setFormField(cmd.field, cmd.checked);
         if (target) {
+          if (fromSpeech) verbalInput.value = "";
           core.goToPage(target.pageIndex || 0);
-          showStatus(`${cmd.checked ? "Checked" : "Unchecked"} "${target.name}".`, "success", "FORM");
+          showStatus(
+            `${cmd.checked ? "Checked" : "Unchecked"} "${target.name}"${snapNote}.`,
+            "success",
+            "FORM"
+          );
         } else {
           showStatus(`No checkbox matching "${cmd.field}" found.`, "error", "NO FIELD");
         }
         break;
       }
       case "sign": {
+        if (fromSpeech) verbalInput.value = "";
         if (cmd.name) {
           const sig = window.SignaturePadController.renderTypedSignature(cmd.name, "script", "#1e3a8a");
           if (sig) {
@@ -1709,18 +1819,23 @@ import { LocalSpeechRecognizer } from "./local-speech.js";
         break;
       }
       case "add_date":
+        if (fromSpeech) verbalInput.value = "";
         stampTodayDate();
         break;
       case "goto_page":
+        if (fromSpeech) verbalInput.value = "";
         core.goToPage(cmd.pageIndex);
         break;
       case "next_page":
+        if (fromSpeech) verbalInput.value = "";
         nextPageBtn.click();
         break;
       case "prev_page":
+        if (fromSpeech) verbalInput.value = "";
         prevPageBtn.click();
         break;
       case "export":
+        if (fromSpeech) verbalInput.value = "";
         exportPdfBtn.click();
         break;
       default:
@@ -1731,6 +1846,26 @@ import { LocalSpeechRecognizer } from "./local-speech.js";
         );
     }
   }
+
+  voiceConfirmApply?.addEventListener("click", async () => {
+    if (!pendingConfirmCommand) return;
+    const toRun = pendingConfirmCommand;
+    hideVoiceConfirmBar();
+    verbalInput.value = "";
+    await executeVerbalCommand(toRun.formatted, {
+      fromSpeech: false,
+      preParsedCommand: toRun.command,
+      skipFuzzy: true,
+    });
+  });
+
+  voiceConfirmEdit?.addEventListener("click", () => {
+    hideVoiceConfirmBar();
+    verbalInput.focus();
+    verbalInput.select();
+  });
+
+  voiceConfirmDismiss?.addEventListener("click", hideVoiceConfirmBar);
 
   runVerbalBtn.addEventListener("click", async () => {
     const val = verbalInput.value.trim();
@@ -1766,12 +1901,52 @@ import { LocalSpeechRecognizer } from "./local-speech.js";
     });
   });
 
-  // 100% Local Offline Speech Recognition (Whisper WASM Web Worker)
+  // 100% Local Offline Speech Recognition (Whisper Base WASM Web Worker)
   const micDot = voiceMicBtn.querySelector(".mic-dot");
   let isSpeechBusy = false;
 
+  const savedSpeechLang = (() => {
+    try {
+      return localStorage.getItem("verbalpdf_speech_lang") || "english";
+    } catch {
+      return "english";
+    }
+  })();
+
+  function syncSpeechLangPlaceholder(lang) {
+    if (!verbalInput) return;
+    if (lang === "chinese") {
+      verbalInput.placeholder =
+        '输入或语音说出指令 — 例如：把 "February 1" 改成 "March 15"  或  填写 "Full Name" 为 "张三"';
+    } else {
+      verbalInput.placeholder =
+        'Tell VerbalPDF what to change — e.g. replace "February 1" with "March 15"  or  sign as "Jane Doe"';
+    }
+  }
+
+  if (speechLangSelect) {
+    speechLangSelect.value = ["english", "chinese", "auto"].includes(savedSpeechLang)
+      ? savedSpeechLang
+      : "english";
+    syncSpeechLangPlaceholder(speechLangSelect.value);
+    speechLangSelect.addEventListener("change", () => {
+      syncSpeechLangPlaceholder(speechLangSelect.value);
+      try {
+        localStorage.setItem("verbalpdf_speech_lang", speechLangSelect.value);
+      } catch {}
+    });
+  }
+
   const localSpeech = new LocalSpeechRecognizer({
+    onReady: ({ model, threads }) => {
+      voiceMicBtn.dataset.speechModel = `${model}:${threads}t`;
+    },
     onStatus: (stage, message) => {
+      if (stage === "error") {
+        voiceMicBtn.dataset.speechError = message;
+        showStatus(`Local speech error: ${message}`, "error", "LOCAL VOICE");
+        return;
+      }
       if (!isSpeechBusy) return;
       if (stage === "loading") {
         voiceMicLabel.textContent = "Loading...";
@@ -1782,8 +1957,6 @@ import { LocalSpeechRecognizer } from "./local-speech.js";
       } else if (stage === "decoding" || stage === "transcribing") {
         voiceMicLabel.textContent = "Thinking...";
         showStatus(message, "info", "LOCAL VOICE");
-      } else if (stage === "error") {
-        showStatus(`Local speech error: ${message}`, "error", "LOCAL VOICE");
       }
     },
     onVolume: (rms) => {
@@ -1808,13 +1981,16 @@ import { LocalSpeechRecognizer } from "./local-speech.js";
     }
     if (isSpeechBusy) return;
 
+    hideVoiceConfirmBar();
     isSpeechBusy = true;
     voiceMicBtn.classList.add("listening");
     voiceMicLabel.textContent = "Starting...";
-    showStatus("Starting microphone (100% offline local speech)...", "info", "LOCAL VOICE");
+    const activeLang = speechLangSelect?.value || "english";
+    const langLabel = activeLang === "chinese" ? "中文" : activeLang === "auto" ? "Auto" : "EN";
+    showStatus(`Starting microphone (100% offline Whisper Base · ${langLabel})...`, "info", "LOCAL VOICE");
 
     try {
-      const transcript = await localSpeech.listenOnce();
+      const transcript = await localSpeech.listenOnce({ language: activeLang });
       resetMicUi();
       if (!transcript) {
         showStatus(
