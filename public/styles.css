@@ -1210,6 +1210,8 @@ html, body {
   line-height: 1.08 !important;
   white-space: pre-wrap !important;
   word-break: break-word;
+  padding: 2px 3px !important;
+  margin: -2px -3px !important;
   border-radius: 2px;
 }
 .pc-orig-preview {
