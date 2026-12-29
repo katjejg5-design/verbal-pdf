@@ -55,10 +55,17 @@
 
     <!-- Calm Single-Row Verbal / Local Voice Bar -->
     <section class="verbal-bar" aria-label="Voice and natural-language command bar">
-      <button id="voice-mic-btn" class="mic-btn" title="Offline voice command (runs locally in browser — no internet needed)">
-        <span class="mic-dot"></span>
-        <span id="voice-mic-label">🎙️ Speak</span>
-      </button>
+      <div class="mic-control-group">
+        <button id="voice-mic-btn" class="mic-btn" title="Offline voice command (runs 100% locally via Whisper Base — no internet needed)">
+          <span class="mic-dot"></span>
+          <span id="voice-mic-label">🎙️ Speak</span>
+        </button>
+        <select id="speech-lang-select" class="speech-lang-select" aria-label="Voice language" title="Voice recognition language (locking EN or 中文 prevents short-command cross-language misdetection)">
+          <option value="english" selected>EN</option>
+          <option value="chinese">中文</option>
+          <option value="auto">Auto</option>
+        </select>
+      </div>
 
       <div class="verbal-input-wrap">
         <input
@@ -90,6 +97,17 @@
         </div>
       </div>
     </section>
+
+    <!-- 1-Click Fuzzy PDF Voice Match Confirmation Bar -->
+    <div id="voice-confirm-bar" class="voice-confirm-bar hidden" role="region" aria-label="Confirm fuzzy-matched voice command">
+      <span class="voice-confirm-badge">PDF MATCH</span>
+      <span id="voice-confirm-text" class="voice-confirm-text"></span>
+      <div class="voice-confirm-actions">
+        <button type="button" id="voice-confirm-apply" class="btn btn-accent btn-sm">✓ Apply</button>
+        <button type="button" id="voice-confirm-edit" class="btn btn-secondary btn-sm">✎ Edit</button>
+        <button type="button" id="voice-confirm-dismiss" class="status-close" aria-label="Dismiss">&times;</button>
+      </div>
+    </div>
 
     <!-- Status / Feedback Banner -->
     <div id="status-banner" class="status-banner hidden" role="status" aria-live="polite">
@@ -409,6 +427,14 @@
         <ul>
           <li><code>check format</code> · <code>fix format</code></li>
           <li><code>go to page 2</code> · <code>undo</code> · <code>redo</code> · <code>export pdf</code></li>
+        </ul>
+
+        <h4>中文语音与指令支持 (Chinese Commands)</h4>
+        <ul>
+          <li><code>把 "February 1" 改成 "March 15"</code> · <code>删除 "草稿"</code> · <code>高亮 "重要条款"</code></li>
+          <li><code>在 "Section 1" 后面 插入 "立即生效"</code> · <code>统一字体为 Arial</code></li>
+          <li><code>填写 "Full Name" 为 "张三"</code> · <code>勾选 "Agree to Terms"</code> · <code>签名 "张三"</code> · <code>添加日期</code></li>
+          <li><code>检查格式</code> · <code>修复格式</code> · <code>跳转到第 2 页</code> · <code>撤销</code> · <code>保存 PDF</code></li>
         </ul>
       </div>
       <div class="modal-footer">

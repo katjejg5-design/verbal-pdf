@@ -13,7 +13,12 @@ const types = {
   '.onnx': 'application/octet-stream',
   '.ttf': 'font/ttf',
   '.otf': 'font/otf',
-  '.json': 'application/json; charset=utf-8'
+  '.json': 'application/json; charset=utf-8',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.wav': 'audio/wav',
+  '.svg': 'image/svg+xml',
+  '.pdf': 'application/pdf'
 };
 
 const server = http.createServer((request, response) => {
@@ -46,7 +51,10 @@ const server = http.createServer((request, response) => {
       return;
     }
     response.writeHead(200, {
-      'Content-Type': types[path.extname(filePath)] || 'application/octet-stream',
+      'Content-Type': types[path.extname(filePath).toLowerCase()] || 'application/octet-stream',
+      'Cross-Origin-Opener-Policy': 'same-origin',
+      'Cross-Origin-Embedder-Policy': 'require-corp',
+      'Cross-Origin-Resource-Policy': 'same-origin',
       'Cache-Control': 'no-store',
       'X-Content-Type-Options': 'nosniff'
     });
@@ -56,5 +64,5 @@ const server = http.createServer((request, response) => {
 });
 
 server.listen(port, '127.0.0.1', () => {
-  console.log(`Paperline is running at http://127.0.0.1:${port}`);
+  console.log(`VerbalPDF is running at http://127.0.0.1:${port}`);
 });

@@ -1,8 +1,8 @@
 {
-  "name": "paperline-pdf-editor",
+  "name": "verbal-pdf",
   "version": "1.0.0",
   "private": true,
-  "description": "Local browser PDF text editing, signing, and annotation tool",
+  "description": "VerbalPDF — 100% local, offline browser PDF studio for format-preserving PDFium text editing, forms, signatures, and bilingual Whisper voice commands",
   "scripts": {
     "start": "node server.js"
   }

@@ -20,7 +20,7 @@ Preserves `server.js`, `package.json`, `start-paperline.ps1`, `public/original-t
 
 - **Format-Preserving Line & Paragraph Engine:** Commits inline text edits directly onto the PDF canvas (no floating HTML preview shift) while preserving exact vertical point sizes, multi-line paragraph word-wrap, flush justified margins, inline superscripts/siblings (`[1]`, `8th`, `R²`, `°C`), and vector underlines.
 - **Layout-Preserving Font Unification:** Converts all editable text runs to **Arial**, **Times**, or **Courier** style without breaking justified margins, superscript positions, point sizes, or title underlines.
-- **100% Offline Voice & Verbal Command Bar (`🎙️ Speak`):** Bundled quantized `whisper-tiny.en` + ONNX Runtime WASM (`public/vendor/local-speech/`) running inside a Web Worker with live volume feedback and ~1.15s automatic silence stop.
+- **100% Offline Bilingual Voice & Smart Fuzzy Matching (`🎙️ Speak · EN | 中文 | Auto`):** Bundled quantized multilingual `whisper-base` + multi-threaded ONNX SIMD WASM (`public/vendor/local-speech/`), lossless `AudioWorklet` raw PCM capture with a 360 ms pre-speech buffer, and live PDF-vocabulary fuzzy target snapping (plus a 1-click confirmation pill for medium-confidence matches).
 - **Interactive AcroForm Filling & Flattening:** Bidirectional editing of fillable text inputs, checkboxes, radio buttons, and dropdowns directly on the PDF page and in the **Forms** drawer, with optional **Lock / flatten fields**.
 - **Signatures & Scanned-PDF Overlay Tools:** Draw, type (3 styles), or upload PNG/JPG signatures (with white-background removal), plus **Text Box**, **Check ✓**, **Today's Date**, **Whiteout**, and **Highlight** sub-tools.
 - **VMock / ATS Format Check & Auto-Fix:** One-click audit and auto-repair for pure `#000000` ink, uniform body/heading font sizes, section heading spacing, orphaned `|` delimiters, bullet punctuation, and margins/fill.
@@ -97,7 +97,7 @@ Opens on [http://127.0.0.1:4173](http://127.0.0.1:4173) (on Windows, you can als
 6. **Audit & Auto-Fix Formatting (`Format` Tab):**
    - Open the **`Format`** tab in the right drawer and click **`Check`** to inspect typography/spacing, or **`Auto-Fix`** to normalize colors, font sizes, and section gaps in one click.
 7. **Use Offline Voice or Typed Commands (`🎙️ Speak` & Command Bar):**
-   - **Voice:** Click **`🎙️ Speak`**, speak an English command clearly, and pause ~1 second (or click **`Stop`**) — local Whisper WASM transcribes and runs your command offline.
+   - **Voice:** Pick **`EN`**, **`中文`**, or **`Auto`** beside **`🎙️ Speak`**, click **`🎙️ Speak`**, speak a command clearly, and pause ~1 second (or click **`Stop`**) — local multi-threaded Whisper Base transcribes offline and automatically snaps spoken target phrases to matching words/fields in your open PDF.
    - **Typed:** Type any command in the bar (or pick a template from **`Examples ▾`**) and press **`Run`** (`Enter`).
 8. **Export Your PDF (`⬇ Save PDF`):**
    - Optionally check **`Lock / flatten fields`** to bake fillable form inputs permanently into the page, then click **`⬇ Save PDF`** to download `<filename>_edited.pdf`.
@@ -126,6 +126,12 @@ Opens on [http://127.0.0.1:4173](http://127.0.0.1:4173) (on Windows, you can als
   - `zoom in` · `zoom out`
   - `undo` · `redo` · `export pdf`
 
+- **中文语音与指令 (Chinese Voice & Text Commands)**
+  - `把 "February 1" 改成 "March 15"` · `删除 "草稿"` · `高亮 "重要条款"`
+  - `在 "Section 1" 后面 插入 "立即生效"` · `统一字体为 Arial` *(或 `Times` / `Courier`)*
+  - `填写 "Full Name" 为 "张三"` · `勾选 "Agree to Terms"` · `签名 "张三"` · `添加日期`
+  - `检查格式` · `修复格式` · `跳转到第 2 页` · `撤销` · `重做` · `保存 PDF`
+
 **Keyboard Shortcuts:** `Enter` (Commit active line edit / Run command) · `Shift+Enter` (Line break in box) · `Ctrl+F` (Find & Replace) · `Ctrl+Z` (Undo) · `Ctrl+Y` (Redo) · `Esc` (Cancel inline edit / Close modals)
 
 ---
@@ -138,7 +144,7 @@ Opens on [http://127.0.0.1:4173](http://127.0.0.1:4173) (on Windows, you can als
 | **Rotated Text, Form XObjects, or Non-Editable Glyphs** | When PDFium cannot rewrite a text object directly, **Find & Replace** and verbal `replace`/`delete` commands automatically fall back to placing a clean whiteout cover + replacement text layer at the PDF.js coordinates. |
 | **Scanned / Image-Only PDFs** | Auto-detected on load (no OCR is performed; tool automatically switches to **Whiteout**). Use **Whiteout**, **Text Box**, **Check ✓**, **Highlight**, and **Sign** to edit visually anywhere on the page. |
 | **Permissions-Restricted PDFs** | PDFs with an empty open-password and copy/edit restrictions load for editing; if standard export is blocked by encryption flags, export automatically composites your edits onto 2× high-DPI unlocked pages. Password-locked PDFs requiring a user open-password cannot be opened without the password. |
-| **100% Air-Gapped / Offline Operation** | Zero runtime CDN calls: PDF.js, PDFium WASM, `pdf-lib`, fallback TTF fonts, Transformers.js, ONNX WASM, and quantized `whisper-tiny.en` all load locally from `public/vendor/`. |
+| **100% Air-Gapped / Offline Operation** | Zero runtime CDN calls: PDF.js, PDFium WASM, `pdf-lib`, fallback TTF fonts, Transformers.js, multi-threaded ONNX SIMD WASM, and quantized multilingual `whisper-base` all load locally from `public/vendor/`. |
 
 ---
 
@@ -160,14 +166,16 @@ verbal-pdf/
     │   ├── app.js               # Studio UI controller, live inline commit, focus guard, forms & voice
     │   ├── pdf-engine.js        # Format-preserving PDFium edit/reflow/unify, AcroForm & fallback export
     │   ├── format-guard.js      # VMock / ATS color, font-size, delimiter & section-spacing audit/auto-fix
-    │   ├── local-speech.js      # Microphone capture, RMS silence detector & 16 kHz audio resampler
-    │   ├── speech-worker.js     # Offline Web Worker running quantized whisper-tiny.en ONNX WASM
-    │   ├── verbal-parser.js     # Natural-language & spoken transcript command parser
+    │   ├── local-speech.js      # Lossless AudioWorklet PCM capture, 360ms pre-roll & 16 kHz resampler
+    │   ├── pcm-capture-worklet.js # AudioWorkletProcessor streaming raw Float32 microphone blocks
+    │   ├── speech-worker.js     # Offline Web Worker running multi-threaded quantized whisper-base
+    │   ├── speech-matcher.js    # Live PDF-vocabulary & AcroForm fuzzy/phonetic target snapping
+    │   ├── verbal-parser.js     # Bilingual (English & Chinese) natural-language command parser
     │   ├── signature-pad.js     # Drawn, typed, uploaded signature & vector checkmark PNG renderer
     │   └── sample-pdf.js        # In-browser 2-page fillable Sample PDF generator
     └── vendor/
         ├── pdf-lib.min.js       # Self-hosted pdf-lib 1.17.1
-        ├── local-speech/        # Self-hosted Transformers.js, ONNX WASM & quantized whisper-tiny.en
+        ├── local-speech/        # Self-hosted Transformers.js, threaded ONNX WASM & quantized whisper-base
         └── original-edit/       # Self-hosted PdfCanvas, PDF.js worker, PDFium WASM, TTF fonts & licenses
 ```
 
@@ -181,7 +189,7 @@ Runtime vendor bundles and license notices are included under `public/vendor/`:
 - **PDFium / `@embedpdf/pdfium`** (`pdfium.wasm`) — Apache-2.0 / BSD-style License ([`PDFium-LICENSE.txt`](public/vendor/original-edit/licenses/PDFium-LICENSE.txt), [`PDFium-WASM-APACHE-2.0.txt`](public/vendor/original-edit/licenses/PDFium-WASM-APACHE-2.0.txt))
 - **PDF.js** (`pdf.worker.min.js`) — Apache-2.0 License ([`PDFjs-LICENSE.txt`](public/vendor/original-edit/licenses/PDFjs-LICENSE.txt))
 - **pdf-lib** (`pdf-lib.min.js`) — MIT License ([`pdf-lib-LICENSE.md`](public/vendor/original-edit/licenses/pdf-lib-LICENSE.md))
-- **Transformers.js (`@xenova/transformers`)** — Apache-2.0 License; **ONNX Runtime Web** & **OpenAI Whisper (`whisper-tiny.en`)** — MIT License
+- **Transformers.js (`@xenova/transformers`)** — Apache-2.0 License; **ONNX Runtime Web** & **OpenAI Whisper (`whisper-base`)** — MIT License
 - **Fallback Fonts** (`Liberation Sans`, `Work Sans`) — See [`LICENSE-Liberation.txt`](public/vendor/original-edit/fonts/LICENSE-Liberation.txt) and [`LICENSE-WorkSans.txt`](public/vendor/original-edit/fonts/LICENSE-WorkSans.txt)
 
 ---

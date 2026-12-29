@@ -1,6 +1,7 @@
 param(
   [int]$Port = 8765,
-  [switch]$OpenBrowser
+  [switch]$OpenBrowser,
+  [switch]$NoBrowser
 )
 
 $Root = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot "public"))
@@ -112,7 +113,7 @@ try {
       $Ext = [System.IO.Path]::GetExtension($FullPath).ToLowerInvariant()
       $ContentType = if ($MimeTypes.ContainsKey($Ext)) { $MimeTypes[$Ext] } else { "application/octet-stream" }
       $FileBytes = [System.IO.File]::ReadAllBytes($FullPath)
-      $Header = "HTTP/1.1 200 OK`r`nContent-Type: $ContentType`r`nContent-Length: $($FileBytes.Length)`r`nCache-Control: no-cache`r`nConnection: close`r`n`r`n"
+      $Header = "HTTP/1.1 200 OK`r`nContent-Type: $ContentType`r`nContent-Length: $($FileBytes.Length)`r`nCross-Origin-Opener-Policy: same-origin`r`nCross-Origin-Embedder-Policy: require-corp`r`nCross-Origin-Resource-Policy: same-origin`r`nCache-Control: no-cache`r`nConnection: close`r`n`r`n"
       $HeaderBytes = [System.Text.Encoding]::ASCII.GetBytes($Header)
       $Stream.Write($HeaderBytes, 0, $HeaderBytes.Length)
       $Stream.Write($FileBytes, 0, $FileBytes.Length)
