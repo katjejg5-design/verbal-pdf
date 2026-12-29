@@ -104,13 +104,13 @@ function modeString(strs, fallback = "helvetica") {
  * Inspects the current document (PDFium text runs + PdfCanvas placed objects)
  * against VMock Presentation / Format Standards.
  */
-export async function auditDocumentFormat(core, { allowBlueLinks = true, formFields = [], formValues = {} } = {}) {
+export async function auditDocumentFormat(core, { allowBlueLinks = true } = {}) {
   const pages = core.getPages();
   if (!pages.length) return null;
 
-  const sourceBytes = await getCurrentPdfBytesPreservingForms(core, { formFields, formValues }).catch(() =>
-    core.getSourceBytes()
-  );
+  // Read raw sourceBytes directly (never call core.exportPdf() in background audits,
+  // because PdfCanvas.exportPdf() invokes finishOriginalEdit() and closes active inline editors!).
+  const sourceBytes = core.getSourceBytes ? core.getSourceBytes() : null;
   if (!sourceBytes) return null;
 
   let engine;
@@ -369,10 +369,10 @@ export async function autoFixDocumentFormat(core, { allowBlueLinks = true, formF
   }
   if (placedFixed > 0) actions.push(`normalized ${placedFixed} added text box(es)`);
 
-  // 2. Apply PDFium color, size, and section-spacing repairs
-  const sourceBytes = await getCurrentPdfBytesPreservingForms(core, { formFields, formValues }).catch(() =>
-    core.getSourceBytes()
-  );
+  // 2. Apply PDFium color, size, and section-spacing repairs directly on raw sourceBytes
+  const sourceBytes = core.getSourceBytes
+    ? core.getSourceBytes()
+    : await getCurrentPdfBytesPreservingForms(core, { formFields, formValues });
   let engine;
   let updatedBytes = null;
   let colorFixed = 0;

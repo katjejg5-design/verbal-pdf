@@ -153,6 +153,37 @@ import { LocalSpeechRecognizer } from "./local-speech.js";
     document.querySelectorAll(".sig-color-btn")
   );
 
+  // Guard PdfCanvas inline text editor against focus-stealing pointer/double-click bubbling
+  if (PdfCanvas?.prototype && !PdfCanvas.prototype._verbalInlineFocusPatched) {
+    PdfCanvas.prototype._verbalInlineFocusPatched = true;
+
+    const origOnPagePointerDown = PdfCanvas.prototype.onPagePointerDown;
+    PdfCanvas.prototype.onPagePointerDown = function patchedOnPagePointerDown(e, page) {
+      if (e?.target?.closest?.(".pc-orig-editor")) {
+        return;
+      }
+      return origOnPagePointerDown.call(this, e, page);
+    };
+
+    const origBeginOriginalTextEdit = PdfCanvas.prototype.beginOriginalTextEdit;
+    PdfCanvas.prototype.beginOriginalTextEdit = function patchedBeginOriginalTextEdit(page, run, ev) {
+      const res = origBeginOriginalTextEdit.call(this, page, run, ev);
+      const edEl = this.originalEdit?.el;
+      if (edEl && !edEl._verbalStopPropBound) {
+        edEl._verbalStopPropBound = true;
+        // Stop pointer/mouse events from bubbling to .pc-page (which calls this.root.focus()
+        // and immediately blurs/unselects the editor), while preserving default browser
+        // caret placement, double-click word selection, and drag selection inside contentEditable.
+        ["pointerdown", "mousedown", "click", "dblclick"].forEach((evtName) => {
+          edEl.addEventListener(evtName, (evt) => {
+            evt.stopPropagation();
+          });
+        });
+      }
+      return res;
+    };
+  }
+
   // Initialize PdfCanvas
   const core = new PdfCanvas(pdfSurface, {
     workerSrc: VENDOR_PATHS.workerSrc,
@@ -334,8 +365,16 @@ import { LocalSpeechRecognizer } from "./local-speech.js";
   }
 
   [toolBoldBtn, toolItalicBtn].forEach((btn) => {
+    btn.addEventListener("pointerdown", (e) => {
+      // Keep inline .pc-orig-editor focused when toggling Bold/Italic
+      if (core.originalEdit) e.preventDefault();
+    });
     btn.addEventListener("click", () => {
       btn.classList.toggle("active");
+      if (core.originalEdit?.el) {
+        core.originalEdit.el.style.fontWeight = toolBoldBtn.classList.contains("active") ? "700" : "400";
+        core.originalEdit.el.style.fontStyle = toolItalicBtn.classList.contains("active") ? "italic" : "normal";
+      }
       applyStyleToSelection();
     });
   });
@@ -344,10 +383,16 @@ import { LocalSpeechRecognizer } from "./local-speech.js";
   });
 
   document.querySelectorAll(".swatch").forEach((sw) => {
+    sw.addEventListener("pointerdown", (e) => {
+      if (core.originalEdit) e.preventDefault();
+    });
     sw.addEventListener("click", () => {
       document.querySelectorAll(".swatch").forEach((s) => s.classList.remove("active"));
       sw.classList.add("active");
       toolTextColor.value = sw.dataset.color;
+      if (core.originalEdit?.el) {
+        core.originalEdit.el.style.color = sw.dataset.color;
+      }
       applyStyleToSelection();
     });
   });
@@ -396,7 +441,21 @@ import { LocalSpeechRecognizer } from "./local-speech.js";
       dropzoneEmpty.classList.add("hidden");
       pdfSurface.classList.remove("hidden");
 
-      await core.load(bytes, { fileName: name });
+      const savedInitialZoomOpt = core.options ? core.options.initialZoom : "fit-width";
+      if (keepView && prevZoom && core.options) {
+        // Prevent core.load()'s internal applyInitialZoom() RAF from bouncing to fit-width
+        // and back to prevZoom (which caused a double canvas re-render flash).
+        core.options.initialZoom = prevZoom;
+      }
+      try {
+        await core.load(bytes, { fileName: name });
+      } finally {
+        if (keepView && prevZoom && core.options) {
+          requestAnimationFrame(() => {
+            if (core.options) core.options.initialZoom = savedInitialZoomOpt;
+          });
+        }
+      }
 
       if (overlaysToRestore && core.pages) {
         for (let i = 0; i < Math.min(core.pages.length, overlaysToRestore.length); i++) {
@@ -529,6 +588,11 @@ import { LocalSpeechRecognizer } from "./local-speech.js";
     if (!core.getState().pageCount) return;
     clearTimeout(auditTimer);
     auditTimer = setTimeout(() => {
+      // Defer background format audit while the user is actively editing a line or text box
+      if (core.originalEdit || core.editingState || isLoadingPdf || isCommittingInlineEdit) {
+        scheduleFormatAudit();
+        return;
+      }
       runFormatAudit({ syncToolStyle: false }).catch(() => {});
     }, 500);
   }
@@ -580,7 +644,11 @@ import { LocalSpeechRecognizer } from "./local-speech.js";
     if (!core.getState().pageCount) return;
     formatAutofixBtn.disabled = true;
     try {
-      const priorBytes = await getCurrentPdfBytesPreservingForms(core, { formFields, formValues }).catch(() => null);
+      if (core.originalEdit) {
+        core.finishOriginalEdit?.();
+        await commitPendingInlineEditsNow();
+      }
+      const priorSnap = captureDocSnapshot();
       showStatus("Auto-fixing colors, font sizes, and section spacing...", "info", "FORMAT");
       const res = await autoFixDocumentFormat(core, {
         allowBlueLinks: true,
@@ -588,11 +656,16 @@ import { LocalSpeechRecognizer } from "./local-speech.js";
         formValues,
       });
       if (res.bytes) {
-        if (priorBytes) {
-          docUndoBytesStack.push(new Uint8Array(priorBytes));
+        if (priorSnap) {
+          docUndoBytesStack.push(priorSnap);
           docRedoBytesStack = [];
         }
-        await loadPdfBytes(res.bytes, fileName, { resetHistory: false });
+        await loadPdfBytes(res.bytes, fileName, {
+          resetHistory: false,
+          preserveViewport: true,
+          preserveOverlays: true,
+          silent: true,
+        });
       } else if (res.placedFixed > 0) {
         core.getPages().forEach((p) => core.renderObjects?.(p));
       }
@@ -636,6 +709,12 @@ import { LocalSpeechRecognizer } from "./local-speech.js";
       const res = await commitOriginalEditsWithLayout(core, {
         strictBlack: Boolean(formatGuardStrict?.checked),
       });
+      // If the user clicked into another line while PDFium was compiling in the background,
+      // do not reload/reset the canvas mid-edit (which would flash and unselect their new line).
+      // Both edits remain in core.textEdits and will commit together once they finish editing.
+      if (core.originalEdit) {
+        return;
+      }
       if (res.changed > 0 && res.bytes) {
         if (priorSnap) {
           docUndoBytesStack.push(priorSnap);
@@ -717,6 +796,11 @@ import { LocalSpeechRecognizer } from "./local-speech.js";
   });
 
   core.on("originaledit", ({ edit }) => {
+    if (core.originalEdit) {
+      // Cancel any pending commit or background audit timers while an inline line editor is open
+      clearTimeout(inlineCommitTimer);
+      clearTimeout(auditTimer);
+    }
     selectedOriginal = edit;
     toolFontFamily.disabled = Boolean(edit);
     toolAlignSelect.disabled = Boolean(edit);
