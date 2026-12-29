@@ -1,95 +1,187 @@
 # VerbalPDF (Paperline PDF Editor)
 
-**VerbalPDF / Paperline PDF Editor** is a local, 100% offline, privacy-first browser PDF editor for direct in-place text editing, text placement, form filling, and signatures.
+**VerbalPDF** is a 100% local, offline, privacy-first browser PDF studio for **format-preserving in-place text & paragraph editing**, **font unification**, **interactive form filling**, **signatures**, **resume/document format auditing**, and **offline voice/natural-language commands**.
 
-> **100% Client-Side Processing:** PDF files stay on your device and are never uploaded to any server. The local server only serves static files, while all PDF rendering, PDFium WebAssembly text rewriting, placement, and exporting run directly inside your browser.
-
----
-
-## How the Core Editor Works
-
-Paperline bundles **PDF.js**, the **PDFium WebAssembly** engine (`pdfium.wasm`), **pdfcanvas**, and local **Liberation Sans / Work Sans** fallback fonts under `public/vendor/original-edit/`:
-
-- Edit supported existing PDF text objects directly in place, or press and drag within a text line to select specific characters before editing.
-- When an edit introduces a character that was not in the original text run, Paperline rewrites the full run with one font so the new character does not appear in a different typeface from the rest of its line.
-- Deleting a full line moves following lines and nearby vector bullets in the same aligned text block up to close the gap, while stopping at larger paragraph or section breaks.
-- Find and replace supported text objects directly throughout a document.
-- Optionally **Unify document font** to apply Arial, Times, or Courier style to every supported text run while preserving size, bold/italic style, and color; Undo restores the prior document.
-
-See [ORIGINAL-TEXT-DEMO.md](ORIGINAL-TEXT-DEMO.md) for the direct editing flow and standalone demo route (`/original-text-demo.html`).
+> **100% Client-Side & Offline Processing:** Your PDF files and microphone audio never leave your device. The local server only serves static files (`localhost` / `127.0.0.1`), while all PDF rendering, PDFium WebAssembly text rewriting, paragraph reflow, Whisper WASM speech recognition, form filling, signing, and exporting run directly inside your browser with **zero external network or CDN requests**.
 
 ---
 
-## Branches: `main` / `codex` vs `Antigravity`
+## Repository Overview & Branches (`main` / `Antigravity` vs `codex`)
 
-This repository maintains two complementary 100% offline interfaces built on the same local `public/vendor/original-edit/` PDFium core:
+This repository is built on a self-hosted **PDF.js** + **PDFium WebAssembly** (`pdfium.wasm`) + **pdfcanvas** runtime under `public/vendor/original-edit/` and maintains two interfaces:
 
-### `main` & `codex` Branches *(Current Branch: `main`)* — Original Paperline Editor (100% Offline)
-- Uses the original green Paperline layout (`public/index.html`, `public/styles.css`, `public/app.js`).
-- Focused on direct PDFium text editing, find-and-replace, font unification, movable text placement, and drawn/typed signatures.
-- **Zero runtime CDN dependencies:** all runtime scripts, WASM binaries, and fonts are served locally from `public/vendor/original-edit/`.
-- Launched via Node.js 18+ (`node server.js` or `start-paperline.ps1` on `http://127.0.0.1:4173`).
+### `codex` Branch — Original Green Paperline Editor (100% Offline)
+- Provides the original lightweight green Paperline shell (`public/index.html`, `public/styles.css`, `public/app.js`).
+- Focused on direct PDFium line editing, find-and-replace, basic font unification, movable text boxes, and drawn/typed signatures.
+- Launched with Node.js 18+ (`node server.js` or `start-paperline.ps1` on `http://127.0.0.1:4173`).
 
-### `Antigravity` Branch — VerbalPDF Studio, Format-Preserving Reflow, Offline Voice & Forms
-Branched off `codex` on the same PDFium core, expanding the main app into the 2-column **VerbalPDF** studio (`switch to the Antigravity branch for full usage docs`):
-- **Format-Preserving Line & Paragraph Engine:** Commits inline text edits directly onto the PDF canvas while preserving exact vertical point sizes, multi-line paragraph word-wrap, justified margins, inline superscripts/siblings (`[1]`, `8th`, `R²`, `°C`), and vector underlines, plus layout-preserving **Unify all document fonts**.
-- **100% Offline Voice & Verbal Command Bar (`🎙️ Speak`):** Self-hosted quantized `whisper-tiny.en` + ONNX Runtime WASM running locally inside a Web Worker (zero cloud speech API or internet connection required).
-- **Interactive AcroForm Filling & Flattening:** Auto-detects fillable PDF form fields on the page and in the **Forms** drawer, preserves `/AcroForm` fields across text edits and export, and offers an optional **Lock / flatten fields** toggle.
-- **Signatures & Difficult-PDF Fallbacks:** Draw, type (3 styles), or upload PNG/JPG signatures (with white-background removal), **VMock / ATS Format Check & Auto-Fix**, automatic whiteout + text fallback for rotated/XObject text, **Whiteout / Text Box / Check / Highlight** tools for scanned PDFs, and 2× unlocked export for permissions-restricted PDFs.
-- **Zero-Dependency Windows PowerShell Launcher:** Includes `serve.ps1` (with running-instance reuse and automatic free-port fallback) and `launch.bat` (`http://localhost:8765`).
+### `main` *(Saved Stable Release)* & `Antigravity` Branches — VerbalPDF Studio, Format-Preserving Reflow, Offline Voice & Forms
+Preserves `server.js`, `package.json`, `start-paperline.ps1`, `public/original-text-demo.html`, and `public/vendor/original-edit/` while upgrading the main application (`public/index.html`, `public/styles.css`, `public/js/*`, `serve.ps1`, `launch.bat`) into the full **VerbalPDF** 2-column studio:
+
+- **Format-Preserving Line & Paragraph Engine:** Commits inline text edits directly onto the PDF canvas (no floating HTML preview shift) while preserving exact vertical point sizes, multi-line paragraph word-wrap, flush justified margins, inline superscripts/siblings (`[1]`, `8th`, `R²`, `°C`), and vector underlines.
+- **Layout-Preserving Font Unification:** Converts all editable text runs to **Arial**, **Times**, or **Courier** style without breaking justified margins, superscript positions, point sizes, or title underlines.
+- **100% Offline Voice & Verbal Command Bar (`🎙️ Speak`):** Bundled quantized `whisper-tiny.en` + ONNX Runtime WASM (`public/vendor/local-speech/`) running inside a Web Worker with live volume feedback and ~1.15s automatic silence stop.
+- **Interactive AcroForm Filling & Flattening:** Bidirectional editing of fillable text inputs, checkboxes, radio buttons, and dropdowns directly on the PDF page and in the **Forms** drawer, with optional **Lock / flatten fields**.
+- **Signatures & Scanned-PDF Overlay Tools:** Draw, type (3 styles), or upload PNG/JPG signatures (with white-background removal), plus **Text Box**, **Check ✓**, **Today's Date**, **Whiteout**, and **Highlight** sub-tools.
+- **VMock / ATS Format Check & Auto-Fix:** One-click audit and auto-repair for pure `#000000` ink, uniform body/heading font sizes, section heading spacing, orphaned `|` delimiters, bullet punctuation, and margins/fill.
+- **Zero-Dependency Windows PowerShell Server:** Includes `serve.ps1` (with running-instance reuse and automatic free-port fallback `8766..8785`) and one-click `launch.bat` — no Node.js or Python installation required.
+
+See [ORIGINAL-TEXT-DEMO.md](ORIGINAL-TEXT-DEMO.md) for notes on the standalone minimal demo route (`/original-text-demo.html`).
 
 ---
 
-## Run Locally (`main` Branch)
+## Core Functions in Detail
 
-Requirements: **Node.js 18 or newer**. No `npm install` step is needed.
+### 1. Format-Preserving Direct Text & Paragraph Editing (`✏️ Edit Text`)
+- **Direct Canvas Commit & Focus Stability:** Click any sentence to open the inline editor. Click, double-click words, or drag-select characters freely inside the line, toggle **Bold (`B`)**, **Italic (`I`)**, or ink swatches without losing focus, and press **`Enter`** (or click outside the line) to commit directly into the PDF while preserving exact zoom, scroll position, and full **Undo / Redo** (`↩` / `↪`).
+- **Exact Font Metrics & Clean Glyph Spacing:** Computes true vertical font height from `|mat.d|` (preventing `±30%` fallback size jumps), creates fresh spec-valid PDF text objects (preventing Word `TJ`-kerning character collisions and reload blanking), and normalizes CJK composite unit glyphs (`℃` → `°C`, `℉` → `°F`).
+- **Automatic Paragraph Word-Wrap Reflow:** Short word additions fit smoothly within justified margins; longer multi-word additions (`>1.055×` column width) automatically wrap across subsequent lines of the same paragraph—and if an extra line is needed, shift lower body content down cleanly while keeping bottom-margin page numbers pinned.
+- **Multi-Run Sibling & Superscript Isolation:** Automatically isolates shared `BT...ET` multi-chunk lines and shifts inline siblings and superscripts (`[1]`, `8th`, `R²`, `26.5°C`, pipe-separated columns) sequentially without overlapping, while keeping right-aligned dates and tab columns anchored.
+- **Line Deletion Compaction:** Clearing an entire line removes its PDF text object and shifts following aligned lines (and nearby vector bullets) upward within the same paragraph block.
+
+### 2. Layout-Preserving Document Font Unification
+- Available under **`Edit` tab → `More: Unify all document fonts`** (or via command `unify font to Arial` / `Times` / `Courier`).
+- Rewrites every editable text run across all pages to a consistent typeface (**Arial style** via bundled `Liberation Sans`, **Times style**, or **Courier style**) while preserving each run's exact point size, bold/italic weight, superscript offsets, flush justified right edges, right-margin bounds, and horizontal vector underlines.
+
+### 3. Interactive Forms, Flat-Form Overlays & Signatures
+- **AcroForms (`Forms` Tab & On-Page Inputs):** Auto-detects interactive PDF fields on load and syncs values live between on-page widgets and the **Forms** sidebar. Preserves the `/AcroForm` dictionary across PDFium text edits and export (check **Lock / flatten fields** in the top bar before saving if you want read-only flattened fields).
+- **Flat & Scanned PDFs (`📝 Fill & Mark`):** Switch sub-tools to **Select / Move**, **Text Box**, **Check ✓** (high-DPI vector PNG checkmark), **📅 Today's Date** (fills an empty date form field if present, or stamps `YYYY-MM-DD`), **Whiteout**, or **Highlight**.
+- **Signatures (`✒️ Sign`):** Draw smoothly on a canvas, type your name in **Script / Formal / Modern** calligraphy styles, or upload a signature photo/scan with automatic white-background removal. Saved signatures stay in your session list for one-click placement and corner resizing.
+
+### 4. VMock / Resume Format Check & Auto-Fix (`Format` Tab)
+- **Check:** Audits pure `#000000` ink color (allowing blue ink on explicit email/web links), body & heading point-size uniformity, vertical spacing before/after uppercase section headings, bullet-ending period consistency, and page margins/fill density.
+- **Auto-Fix:** Normalizes off-black slate/charcoal text to `#000000`, snaps minor body font-size drift to the dominant body size, evens out section heading gaps, and cleans up orphaned `|` separators after text deletions.
+
+---
+
+## Run Locally
+
+### Option 1: Windows PowerShell (Zero Dependencies — No Node.js Required)
+Double-click **`launch.bat`**, or run in PowerShell:
 
 ```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\serve.ps1 -OpenBrowser
+```
+
+Opens [http://localhost:8765](http://localhost:8765). If VerbalPDF is already running on port `8765`, `serve.ps1` reuses the running server and opens the browser cleanly; if another app holds `8765`, it automatically binds the next available port (`8766..8785`).
+
+### Option 2: Node.js 18+ (macOS / Linux / Windows)
+No `npm install` step is required:
+
+```bash
 node server.js
 ```
 
-Open [http://127.0.0.1:4173](http://127.0.0.1:4173). You can also start the app with `start-paperline.ps1` on Windows. *(On the `Antigravity` branch, you can also run without Node.js via `launch.bat` / `serve.ps1`.)*
+Opens on [http://127.0.0.1:4173](http://127.0.0.1:4173) (on Windows, you can also run `.\start-paperline.ps1`).
 
-> **Why a local HTTP server is required:** Opening `public/index.html` directly over `file://` triggers browser CORS restrictions on ES modules, Web Workers (`pdf.worker.min.js`), and `pdfium.wasm`.
-
----
-
-## Features & Limitations (`main` Branch)
-
-- Edit supported existing PDF text objects in place and drag within a text line to select characters.
-- Find and replace supported text objects throughout a document.
-- Unify all editable document text to Arial, Times, or Courier style (with Undo).
-- Add movable text boxes, drawn signatures, and typed signatures.
-- **Limitations:** Direct text-object editing does not apply to scanned/image-only pages (no OCR), and some rotated text, Form XObjects, or special embedded fonts may not support a replacement glyph. Bulk replacement reports any matches PDFium could not update. *(Switch to the `Antigravity` branch for format-preserving paragraph reflow, offline Whisper voice commands, interactive AcroForm filling, VMock format auditing, and whiteout/unlocked export fallbacks.)*
+> **Why `localhost` is required:** Opening `public/index.html` directly over `file://` triggers browser security blocks on ES modules, Web Workers (`pdf.worker.min.js`, `speech-worker.js`), and WebAssembly (`pdfium.wasm`, ONNX WASM), and disables microphone access. If opened via `file://`, VerbalPDF displays an inline instructions banner.
 
 ---
 
-## Project Structure (`main` Branch)
+## Step-by-Step Usage Guide
+
+1. **Open a PDF (or Load the Sample):**
+   - Click **`📂 Open PDF`**, drag-and-drop any `.pdf` onto the workspace, or click **`✨ Sample`** to generate a 2-page fillable employment agreement in your browser.
+2. **Edit Existing Sentences & Paragraphs (`✏️ Edit Text`):**
+   - Click **`✏️ Edit Text`** in the top bar, then click any line on the PDF.
+   - Type new words or characters, double-click a word to replace it, or clear the line completely.
+   - Press **`Enter`** (or click blank page margin) to commit the change directly onto the PDF with automatic sibling/paragraph reflow. Use **`↩`** (`Ctrl+Z`) and **`↪`** (`Ctrl+Y`) anytime to undo or redo.
+3. **Find & Replace Across the Document (`🔍 Replace`):**
+   - Click **`🔍 Replace`** (or press `Ctrl+F`), enter the search text and replacement text (leave replacement empty to delete), optionally toggle **Match case**, and click **Replace All**.
+4. **Unify All Document Fonts:**
+   - In the right panel (**`Edit`** tab), click **`▸ More: Unify all document fonts`**, choose **Arial style**, **Times style**, or **Courier style**, and click **`Apply`**.
+5. **Fill Forms, Mark Up & Sign (`📝 Fill & Mark`, `Forms`, `✒️ Sign`):**
+   - For fillable PDFs, type or check directly inside the blue-tinted fields on the page (or in the **`Forms`** tab).
+   - For flat or scanned PDFs, click **`📝 Fill & Mark`** and choose **Whiteout**, **Text Box**, **Check ✓**, **Today's Date**, or **Highlight**; drag or resize placed items using **`Select / Move`**.
+   - Click **`✒️ Sign`** (or **`+ New Signature`** in the **`Edit`** tab) to create a signature, then click anywhere on the page to place it.
+6. **Audit & Auto-Fix Formatting (`Format` Tab):**
+   - Open the **`Format`** tab in the right drawer and click **`Check`** to inspect typography/spacing, or **`Auto-Fix`** to normalize colors, font sizes, and section gaps in one click.
+7. **Use Offline Voice or Typed Commands (`🎙️ Speak` & Command Bar):**
+   - **Voice:** Click **`🎙️ Speak`**, speak an English command clearly, and pause ~1 second (or click **`Stop`**) — local Whisper WASM transcribes and runs your command offline.
+   - **Typed:** Type any command in the bar (or pick a template from **`Examples ▾`**) and press **`Run`** (`Enter`).
+8. **Export Your PDF (`⬇ Save PDF`):**
+   - Optionally check **`Lock / flatten fields`** to bake fillable form inputs permanently into the page, then click **`⬇ Save PDF`** to download `<filename>_edited.pdf`.
+
+---
+
+## Voice & Verbal Command Reference
+
+- **Edit, Insert, Delete & Highlight Text**
+  - `replace "old phrase" with "new phrase"` *(or `change "old" to "new"`)*
+  - `replace "draft" with "final" on page 2`
+  - `insert "Effective immediately." after "Section 1"` *(or `before "..."`)*
+  - `delete "unwanted text"` *(or `remove "..."`)*
+  - `highlight "important clause"`
+  - `unify font to Arial` *(also `Times` or `Courier`)*
+- **Forms, Dates & Signatures**
+  - `fill "Full Name" with "Jordan Lee"` *(or `set "Email" to "..."`)*
+  - `check "Agree to Terms"` / `uncheck "Subscribe"`
+  - `select "Engineering" in "Department"`
+  - `sign as "Jordan Lee"` *(or `sign` to open the signature pad)*
+  - `add date` *(fills an empty date form field or stamps today's date)*
+- **Format Check & Auto-Fix**
+  - `check format` · `fix format`
+- **Navigation, Zoom, History & Export**
+  - `go to page 2` · `next page` · `previous page`
+  - `zoom in` · `zoom out`
+  - `undo` · `redo` · `export pdf`
+
+**Keyboard Shortcuts:** `Enter` (Commit active line edit / Run command) · `Shift+Enter` (Line break in box) · `Ctrl+F` (Find & Replace) · `Ctrl+Z` (Undo) · `Ctrl+Y` (Redo) · `Esc` (Cancel inline edit / Close modals)
+
+---
+
+## How Difficult PDFs Are Handled & Known Limitations
+
+| PDF Type / Scenario | Behavior & Fallback |
+| --- | --- |
+| **Standard, Word & Subsetted-Font PDFs** | Rewrites text via PDFium WASM using clean standalone fonts (`Liberation Sans` / `Work Sans` CID TrueType for sans-serif, PDF Standard 14 `Times` / `Courier` for serif/mono) at exact vertical point sizes, with shared-object sibling isolation, justified right-edge preservation, and multi-line paragraph word-wrap. |
+| **Rotated Text, Form XObjects, or Non-Editable Glyphs** | When PDFium cannot rewrite a text object directly, **Find & Replace** and verbal `replace`/`delete` commands automatically fall back to placing a clean whiteout cover + replacement text layer at the PDF.js coordinates. |
+| **Scanned / Image-Only PDFs** | Auto-detected on load (no OCR is performed; tool automatically switches to **Whiteout**). Use **Whiteout**, **Text Box**, **Check ✓**, **Highlight**, and **Sign** to edit visually anywhere on the page. |
+| **Permissions-Restricted PDFs** | PDFs with an empty open-password and copy/edit restrictions load for editing; if standard export is blocked by encryption flags, export automatically composites your edits onto 2× high-DPI unlocked pages. Password-locked PDFs requiring a user open-password cannot be opened without the password. |
+| **100% Air-Gapped / Offline Operation** | Zero runtime CDN calls: PDF.js, PDFium WASM, `pdf-lib`, fallback TTF fonts, Transformers.js, ONNX WASM, and quantized `whisper-tiny.en` all load locally from `public/vendor/`. |
+
+---
+
+## Project Structure
 
 ```text
 verbal-pdf/
 ├── server.js                    # Node.js static server (serves public/ on 127.0.0.1:4173)
 ├── start-paperline.ps1          # Windows launcher for server.js
+├── serve.ps1                    # Zero-dependency PowerShell static server (localhost:8765+)
+├── launch.bat                   # Windows one-click launcher for serve.ps1
 ├── package.json                 # Package metadata & npm start script
-├── ORIGINAL-TEXT-DEMO.md        # Notes on standalone original-text editing demo
+├── ORIGINAL-TEXT-DEMO.md        # Guide for direct text editing & standalone demo route
 └── public/
-    ├── index.html               # Original green Paperline application shell
-    ├── styles.css               # Original Paperline styles
-    ├── app.js                   # Direct text editing, font unification, text & signature tools
-    ├── original-text-demo.html  # Standalone minimal original-text editing demo
-    └── vendor/original-edit/    # Self-hosted PdfCanvas, PDF.js worker, PDFium WASM, fonts & licenses
+    ├── index.html               # VerbalPDF 2-column studio shell (codex uses original green shell)
+    ├── styles.css               # Studio layout, toolbar, drawer & inline editor styles
+    ├── original-text-demo.html  # Standalone minimal PdfCanvasEditor demo
+    ├── js/
+    │   ├── app.js               # Studio UI controller, live inline commit, focus guard, forms & voice
+    │   ├── pdf-engine.js        # Format-preserving PDFium edit/reflow/unify, AcroForm & fallback export
+    │   ├── format-guard.js      # VMock / ATS color, font-size, delimiter & section-spacing audit/auto-fix
+    │   ├── local-speech.js      # Microphone capture, RMS silence detector & 16 kHz audio resampler
+    │   ├── speech-worker.js     # Offline Web Worker running quantized whisper-tiny.en ONNX WASM
+    │   ├── verbal-parser.js     # Natural-language & spoken transcript command parser
+    │   ├── signature-pad.js     # Drawn, typed, uploaded signature & vector checkmark PNG renderer
+    │   └── sample-pdf.js        # In-browser 2-page fillable Sample PDF generator
+    └── vendor/
+        ├── pdf-lib.min.js       # Self-hosted pdf-lib 1.17.1
+        ├── local-speech/        # Self-hosted Transformers.js, ONNX WASM & quantized whisper-tiny.en
+        └── original-edit/       # Self-hosted PdfCanvas, PDF.js worker, PDFium WASM, TTF fonts & licenses
 ```
 
 ---
 
 ## Third-Party Libraries & Licenses
 
-Runtime vendor bundles and license notices are included under `public/vendor/original-edit/`:
+Runtime vendor bundles and license notices are included under `public/vendor/`:
 
 - **pdfcanvas** (`core.bundle.js`, `editor.bundle.js`) — MIT License ([`PDFCanvas-LICENSE.txt`](public/vendor/original-edit/licenses/PDFCanvas-LICENSE.txt))
 - **PDFium / `@embedpdf/pdfium`** (`pdfium.wasm`) — Apache-2.0 / BSD-style License ([`PDFium-LICENSE.txt`](public/vendor/original-edit/licenses/PDFium-LICENSE.txt), [`PDFium-WASM-APACHE-2.0.txt`](public/vendor/original-edit/licenses/PDFium-WASM-APACHE-2.0.txt))
 - **PDF.js** (`pdf.worker.min.js`) — Apache-2.0 License ([`PDFjs-LICENSE.txt`](public/vendor/original-edit/licenses/PDFjs-LICENSE.txt))
-- **pdf-lib** — MIT License ([`pdf-lib-LICENSE.md`](public/vendor/original-edit/licenses/pdf-lib-LICENSE.md))
+- **pdf-lib** (`pdf-lib.min.js`) — MIT License ([`pdf-lib-LICENSE.md`](public/vendor/original-edit/licenses/pdf-lib-LICENSE.md))
+- **Transformers.js (`@xenova/transformers`)** — Apache-2.0 License; **ONNX Runtime Web** & **OpenAI Whisper (`whisper-tiny.en`)** — MIT License
 - **Fallback Fonts** (`Liberation Sans`, `Work Sans`) — See [`LICENSE-Liberation.txt`](public/vendor/original-edit/fonts/LICENSE-Liberation.txt) and [`LICENSE-WorkSans.txt`](public/vendor/original-edit/fonts/LICENSE-WorkSans.txt)
 
 ---
