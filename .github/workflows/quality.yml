@@ -1,0 +1,112 @@
+name: Quality & Offline Security Audit
+
+on:
+  push:
+    branches:
+      - Antigravity
+  pull_request:
+    branches:
+      - Antigravity
+      - main
+      - codex
+
+permissions:
+  contents: read
+
+jobs:
+  quality-and-offline-audit:
+    name: Syntax, Offline Privacy & Security Header Checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Validate JavaScript syntax across server and browser modules
+        run: |
+          node --check server.js
+          for f in public/js/*.js; do
+            echo "Checking syntax: $f"
+            node --input-type=module --check < "$f"
+          done
+
+      - name: Verify 100% offline air-gapped policy (zero external runtime CDN URLs)
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const files = [
+              "public/index.html",
+              "public/styles.css",
+              ...fs.readdirSync("public/js").filter((n) => n.endsWith(".js")).map((n) => path.join("public/js", n)),
+            ];
+            const forbidden = /https?:\/\/(cdn\.|unpkg\.com|jsdelivr\.net|cdnjs\.|fonts\.googleapis\.com|huggingface\.co)/i;
+            const hits = [];
+            for (const file of files) {
+              const lines = fs.readFileSync(file, "utf8").split(/\r?\n/);
+              lines.forEach((line, idx) => {
+                const trimmed = line.trim();
+                if (trimmed.startsWith("//") || trimmed.startsWith("*")) return;
+                if (forbidden.test(trimmed)) {
+                  hits.push(`${file}:${idx + 1}: ${trimmed}`);
+                }
+              });
+            }
+            if (hits.length > 0) {
+              console.error("External CDN reference detected in offline runtime files:\n" + hits.join("\n"));
+              process.exit(1);
+            }
+            console.log("Offline air-gapped check passed across", files.length, "source files.");
+          '
+
+      - name: Verify required self-hosted WASM, speech, OCR & license assets
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const required = [
+              "public/vendor/pdf-lib.min.js",
+              "public/vendor/original-edit/core.bundle.js",
+              "public/vendor/original-edit/pdf.worker.min.js",
+              "public/vendor/original-edit/pdfium.wasm",
+              "public/vendor/local-speech/transformers.min.js",
+              "public/vendor/local-speech/wasm/ort-wasm-simd-threaded.wasm",
+              "public/vendor/local-speech/models/whisper-base/onnx/encoder_model_quantized.onnx",
+              "public/vendor/local-speech/models/whisper-base/onnx/decoder_model_merged_quantized.onnx",
+              "public/vendor/local-ocr/tesseract.min.js",
+              "public/vendor/local-ocr/worker.min.js",
+              "public/vendor/local-ocr/tesseract-core-simd-lstm.wasm.js",
+              "public/vendor/local-ocr/lang-data/eng.traineddata.gz",
+              "public/vendor/local-ocr/lang-data/chi_sim.traineddata.gz",
+              "SECURITY.md",
+            ];
+            for (const p of required) {
+              if (!fs.existsSync(p) || fs.statSync(p).size === 0) {
+                console.error("Missing or empty required asset:", p);
+                process.exit(1);
+              }
+            }
+            console.log("All", required.length, "required offline vendor & security assets verified.");
+          '
+
+      - name: Smoke-test local server isolation headers & path-traversal protection
+        run: |
+          node server.js &
+          SRV_PID=$!
+          trap "kill $SRV_PID 2>/dev/null || true" EXIT
+          sleep 1
+          HEADERS=$(curl -sSI http://127.0.0.1:4173/)
+          echo "$HEADERS"
+          echo "$HEADERS" | grep -qi "Cross-Origin-Opener-Policy: same-origin"
+          echo "$HEADERS" | grep -qi "Cross-Origin-Embedder-Policy: require-corp"
+          echo "$HEADERS" | grep -qi "Cross-Origin-Resource-Policy: same-origin"
+          echo "$HEADERS" | grep -qi "X-Content-Type-Options: nosniff"
+          TRAV_CODE=$(curl -s -o /dev/null -w "%{http_code}" --path-as-is "http://127.0.0.1:4173/../package.json")
+          echo "Path traversal HTTP status: $TRAV_CODE"
+          if [ "$TRAV_CODE" = "200" ]; then
+            echo "ERROR: Path traversal leaked file outside public/"
+            exit 1
+          fi
