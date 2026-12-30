@@ -1,0 +1,57 @@
+name: Bug Report
+description: Report a rendering, text-editing, conversion, OCR, or voice-command bug in VerbalPDF
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping improve **VerbalPDF**! *(Reminder: never attach confidential personal, legal, or financial PDFs to public issues.)*
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Clear description of the unexpected behavior or error message.
+      placeholder: When editing a justified paragraph / converting an image / speaking a command...
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      description: Minimal steps to reproduce the issue locally.
+      placeholder: |
+        1. Launch VerbalPDF (`launch.bat` or `node server.js`)
+        2. Open Sample PDF (or describe the document type)
+        3. Click '...'
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected Behavior
+      placeholder: What should have happened instead?
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Feature Area
+      options:
+        - Direct PDF Text / Paragraph Editing (PDFium)
+        - Font Unification / VMock Format Check
+        - Forms (AcroForm) / Fill & Mark / Signatures
+        - Format Converter (Word / Images <-> PDF)
+        - Merge / Split / Rotate Pages
+        - Offline Text Extraction (OCR)
+        - Offline Voice Commands (Whisper Base)
+        - Local Server (serve.ps1 / launch.bat / server.js)
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: OS & Browser
+      placeholder: e.g., Windows 11 + Chrome 134 (served via launch.bat)
+    validations:
+      required: true

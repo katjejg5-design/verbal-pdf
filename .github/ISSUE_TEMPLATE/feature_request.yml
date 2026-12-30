@@ -1,0 +1,25 @@
+name: Feature Request
+description: Suggest an offline PDF tool, format enhancement, or voice command for VerbalPDF
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Use Case / Problem Statement
+      description: What PDF workflow or pain point would this solve?
+      placeholder: I often need to...
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed Solution (100% Local / Offline)
+      description: Describe how the feature should work in the UI and/or voice command bar without external cloud APIs.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Additional Context or Examples
+      placeholder: Optional UI sketches, command syntax examples, or edge cases.

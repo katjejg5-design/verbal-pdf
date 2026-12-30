@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 🔒 Report a Security Vulnerability Privately
+    url: https://github.com/katjejg5-design/verbal-pdf/security/advisories/new
+    about: Please do NOT open public issues for security vulnerabilities — use Private Vulnerability Reporting instead.
