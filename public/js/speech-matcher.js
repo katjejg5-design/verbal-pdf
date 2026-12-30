@@ -149,6 +149,18 @@ export async function buildPdfSpeechIndex(core, formFields = []) {
     }
   }
 
+  // Also include any live placed text objects (such as CJK OCR text overlays)
+  for (const p of pages) {
+    if (!Array.isArray(p.objects) || !p.objects.length) continue;
+    const overlayTexts = p.objects
+      .filter((o) => o && o.type === "text" && String(o.text || "").trim())
+      .map((o) => String(o.text).trim());
+    if (overlayTexts.length > 0) {
+      const existing = linesByPage.get(p.index) || [];
+      linesByPage.set(p.index, [...existing, ...overlayTexts]);
+    }
+  }
+
   return {
     linesByPage,
     formFields: Array.isArray(formFields) ? formFields : [],

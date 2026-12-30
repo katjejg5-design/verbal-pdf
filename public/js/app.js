@@ -13,6 +13,21 @@ import {
 import { auditDocumentFormat, autoFixDocumentFormat } from "./format-guard.js";
 import { LocalSpeechRecognizer } from "./local-speech.js";
 import { buildPdfSpeechIndex, resolveSpokenCommandAgainstPdf } from "./speech-matcher.js";
+import {
+  convertIncomingFilesToPdf,
+  convertPdfToDocx,
+  convertPdfToImages,
+} from "./format-converter.js";
+import {
+  parsePageRangeSpec,
+  prepareMergeItemFromFile,
+  mergePdfItems,
+  extractPagesFromCore,
+  deletePagesFromCore,
+  splitCorePdfToZip,
+  rotatePagesInCore,
+} from "./pdf-ops.js";
+import { extractDocumentText, buildDocxFromPlainText } from "./local-ocr.js";
 
 (() => {
   const $ = (id) => document.getElementById(id);
@@ -23,6 +38,11 @@ import { buildPdfSpeechIndex, resolveSpokenCommandAgainstPdf } from "./speech-ma
   const emptySampleBtn = $("empty-sample-btn");
   const docFilename = $("doc-filename");
   const findReplaceBtn = $("find-replace-btn");
+  const openExtractBtn = $("open-extract-btn");
+  const openConvertBtn = $("open-convert-btn");
+  const emptyConvertBtn = $("empty-convert-btn");
+  const openPagesBtn = $("open-pages-btn");
+  const emptyPagesBtn = $("empty-pages-btn");
   const undoBtn = $("undo-btn");
   const redoBtn = $("redo-btn");
   const exportPdfBtn = $("export-pdf-btn");
@@ -58,11 +78,13 @@ import { buildPdfSpeechIndex, resolveSpokenCommandAgainstPdf } from "./speech-ma
   const subtoolDateBtn = $("subtool-date-btn");
   const modeInstruction = $("mode-instruction");
 
-  // Navigation & Zoom
+  // Navigation, Page Rotation & Zoom
   const prevPageBtn = $("prev-page-btn");
   const nextPageBtn = $("next-page-btn");
   const pageJumpSelect = $("page-jump-select");
   const pageIndicator = $("page-indicator");
+  const rotateCcwBtn = $("rotate-ccw-btn");
+  const rotateCwBtn = $("rotate-cw-btn");
   const zoomOutBtn = $("zoom-out-btn");
   const zoomInBtn = $("zoom-in-btn");
   const zoomFitBtn = $("zoom-fit-btn");
@@ -114,6 +136,71 @@ import { buildPdfSpeechIndex, resolveSpokenCommandAgainstPdf } from "./speech-ma
   const replaceAllBtn = $("replace-all-btn");
 
   const helpModal = $("help-modal");
+
+  // Format Converter Modal Controls
+  const convertModal = $("convert-modal");
+  const convDropBox = $("conv-drop-box");
+  const convFilesInput = $("conv-files-input");
+  const convFilesList = $("conv-files-list");
+  const convPageSize = $("conv-page-size");
+  const convOrientation = $("conv-orientation");
+  const convMargin = $("conv-margin");
+  const convOpenInEditorBtn = $("conv-open-in-editor-btn");
+  const convDownloadPdfBtn = $("conv-download-pdf-btn");
+  const convNoPdfNotice = $("conv-no-pdf-notice");
+  const convDocxMode = $("conv-docx-mode");
+  const convExportDocxBtn = $("conv-export-docx-btn");
+  const convImgFormat = $("conv-img-format");
+  const convImgScope = $("conv-img-scope");
+  const convImgDpi = $("conv-img-dpi");
+  const convExportImgBtn = $("conv-export-img-btn");
+  const convProgressStatus = $("conv-progress-status");
+  let queuedConvertFiles = [];
+
+  // Offline Text Extraction Modal Controls
+  const extractModal = $("extract-modal");
+  const extractScopeSelect = $("extract-scope-select");
+  const extractModeSelect = $("extract-mode-select");
+  const extractLangSelect = $("extract-lang-select");
+  const runExtractBtn = $("run-extract-btn");
+  const extractStatusMsg = $("extract-status-msg");
+  const extractStatsBadge = $("extract-stats-badge");
+  const extractTextOutput = $("extract-text-output");
+  const extractCopyBtn = $("extract-copy-btn");
+  const extractTxtBtn = $("extract-txt-btn");
+  const extractDocxBtn = $("extract-docx-btn");
+  let isExtractingText = false;
+
+  // Merge & Split PDF Modal Controls
+  const pagesModal = $("pages-modal");
+  const mergeDropBox = $("merge-drop-box");
+  const mergeFilesInput = $("merge-files-input");
+  const mergeAddCurrentBtn = $("merge-add-current-btn");
+  const mergeClearBtn = $("merge-clear-btn");
+  const mergeFilesList = $("merge-files-list");
+  const mergeOpenBtn = $("merge-open-btn");
+  const mergeDownloadBtn = $("merge-download-btn");
+
+  const splitDocInfo = $("split-doc-info");
+  const splitFileInput = $("split-file-input");
+  const splitControlsWrap = $("split-controls-wrap");
+  const splitSelectAllBtn = $("split-select-all-btn");
+  const splitClearSelBtn = $("split-clear-sel-btn");
+  const splitPageChips = $("split-page-chips");
+  const splitActionMode = $("split-action-mode");
+  const splitRangeGroup = $("split-range-group");
+  const splitRangeLabel = $("split-range-label");
+  const splitRangeInput = $("split-range-input");
+  const splitEveryGroup = $("split-every-group");
+  const splitEveryN = $("split-every-n");
+  const splitRotateGroup = $("split-rotate-group");
+  const splitRotateDeg = $("split-rotate-deg");
+  const splitOpenBtn = $("split-open-btn");
+  const splitRunBtn = $("split-run-btn");
+  const pagesProgressStatus = $("pages-progress-status");
+  let queuedMergeItems = [];
+  let selectedChipPages = new Set();
+  let queuedConvertRotations = [];
 
   // State
   let primaryMode = "text-edit"; // text-edit | fill | sign
@@ -526,6 +613,7 @@ import { buildPdfSpeechIndex, resolveSpokenCommandAgainstPdf } from "./speech-ma
 
       exportPdfBtn.disabled = false;
       findReplaceBtn.disabled = false;
+      if (openExtractBtn) openExtractBtn.disabled = false;
       unifyFontBtn.disabled = false;
       formatAuditBtn.disabled = false;
       formatAutofixBtn.disabled = false;
@@ -549,9 +637,9 @@ import { buildPdfSpeechIndex, resolveSpokenCommandAgainstPdf } from "./speech-ma
       if (resetHistory && !silent) {
         if (meta.isLikelyScanned) {
           showStatus(
-            `Opened "${name}" (scanned PDF). Use Whiteout + Text Box, Check, and Sign to edit anywhere.`,
+            `Opened "${name}" (image / scanned PDF). Click "📋 Extract Text" anytime to extract text offline, or use Fill & Mark to annotate.`,
             "info",
-            "SCANNED PDF"
+            "IMAGE / SCAN"
           );
         } else {
           showStatus(
@@ -570,11 +658,98 @@ import { buildPdfSpeechIndex, resolveSpokenCommandAgainstPdf } from "./speech-ma
     }
   }
 
+  function downloadBytesAsFile(bytes, downloadName, mimeType = "application/octet-stream") {
+    const blob = new Blob([bytes], { type: mimeType });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = downloadName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  }
+
+  async function openOrConvertSelectedFiles(fileList) {
+    const files = Array.from(fileList || []);
+    if (!files.length) return;
+
+    // Single native PDF -> open directly
+    if (
+      files.length === 1 &&
+      (files[0].type === "application/pdf" || /\.pdf$/i.test(files[0].name || ""))
+    ) {
+      const buf = await files[0].arrayBuffer();
+      await loadPdfBytes(new Uint8Array(buf), files[0].name);
+      return;
+    }
+
+    // Multiple files including at least one PDF -> merge offline into 1 PDF and open!
+    if (
+      files.length > 1 &&
+      files.some((f) => f.type === "application/pdf" || /\.pdf$/i.test(f.name || ""))
+    ) {
+      try {
+        showStatus(`Merging ${files.length} files into a single PDF...`, "info", "MERGE");
+        const prepared = [];
+        for (const f of files) {
+          prepared.push(
+            await prepareMergeItemFromFile(f, {
+              onProgress: (msg) => showStatus(msg, "info", "MERGE"),
+            })
+          );
+        }
+        const merged = await mergePdfItems(prepared, {
+          onProgress: (msg) => showStatus(msg, "info", "MERGE"),
+        });
+        await loadPdfBytes(merged.bytes, merged.fileName);
+        logAction("MERGE", `Merged ${files.length} files (${merged.pageCount} pages) → ${merged.fileName}`);
+        showStatus(
+          `Merged ${files.length} files (${merged.pageCount} pages) into "${merged.fileName}"!`,
+          "success",
+          "MERGED"
+        );
+      } catch (err) {
+        console.error(err);
+        showStatus(`Merge error: ${err?.message || err}`, "error", "MERGE");
+      }
+      return;
+    }
+
+    // Word (.docx/.txt/.md/.html) or Image(s) -> convert offline to PDF and open in VerbalPDF!
+    try {
+      showStatus(`Converting "${files[0].name}"${files.length > 1 ? ` (+${files.length - 1})` : ""} to PDF...`, "info", "CONVERT");
+      const conv = await convertIncomingFilesToPdf(files, {
+        pageSize: convPageSize?.value || "auto",
+        orientation: convOrientation?.value || "auto",
+        margin: convMargin?.value || "compact",
+        onProgress: (msg) => showStatus(msg, "info", "CONVERT"),
+      });
+      await loadPdfBytes(conv.bytes, conv.fileName);
+      logAction("CONVERT", `Converted ${files.length} ${conv.sourceKind} file(s) → ${conv.fileName}`);
+      if (conv.sourceKind === "images") {
+        showStatus(
+          `Converted to "${conv.fileName}". Click "📋 Extract Text" anytime to copy/export text via offline OCR, or Fill & Mark to annotate.`,
+          "success",
+          "CONVERTED"
+        );
+      } else {
+        showStatus(
+          `Converted to "${conv.fileName}" and opened for editing! Click "⬇ Save PDF" anytime to download.`,
+          "success",
+          "CONVERTED"
+        );
+      }
+    } catch (err) {
+      console.error(err);
+      showStatus(`Conversion error: ${err?.message || err}`, "error", "CONVERT");
+    }
+  }
+
   pdfUploadInput.addEventListener("change", async (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const buf = await file.arrayBuffer();
-    await loadPdfBytes(new Uint8Array(buf), file.name);
+    const files = e.target.files;
+    if (!files || !files.length) return;
+    await openOrConvertSelectedFiles(files);
     pdfUploadInput.value = "";
   });
 
@@ -598,10 +773,9 @@ import { buildPdfSpeechIndex, resolveSpokenCommandAgainstPdf } from "./speech-ma
   pdfStage.addEventListener("drop", async (e) => {
     e.preventDefault();
     pdfStage.classList.remove("drag-over");
-    const file = e.dataTransfer?.files?.[0];
-    if (file && (file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf"))) {
-      const buf = await file.arrayBuffer();
-      await loadPdfBytes(new Uint8Array(buf), file.name);
+    const files = e.dataTransfer?.files;
+    if (files && files.length > 0) {
+      await openOrConvertSelectedFiles(files);
     }
   });
 
@@ -850,6 +1024,23 @@ import { buildPdfSpeechIndex, resolveSpokenCommandAgainstPdf } from "./speech-ma
       toolItalicBtn.classList.toggle("active", Boolean(object.italic));
       toolTextColor.value = object.color || "#000000";
       toolAlignSelect.value = object.align || "left";
+    }
+  });
+
+  // Single-click placed text editing in ✏️ Edit Text mode (so CJK OCR text overlays edit identically to native PDF text runs)
+  pdfSurface.addEventListener("click", (e) => {
+    if (!core.getState().pageCount || activeMode !== "text-edit") return;
+    const objEl = e.target.closest?.(".pc-obj-text[data-object-id]");
+    if (!objEl) return;
+    const pageEl = objEl.closest(".pc-page");
+    if (!pageEl) return;
+    const pageIdx = Number(pageEl.dataset.pageIndex || 0);
+    const page = core.pages?.[pageIdx];
+    const obj = page?.objects?.find((o) => o.id === objEl.dataset.objectId);
+    if (page && obj && core.beginEdit) {
+      e.stopPropagation();
+      core.select?.(page.id, obj.id);
+      core.beginEdit(page, obj);
     }
   });
 
@@ -1188,12 +1379,15 @@ import { buildPdfSpeechIndex, resolveSpokenCommandAgainstPdf } from "./speech-ma
 
     prevPageBtn.disabled = !total || cur <= 0;
     nextPageBtn.disabled = !total || cur >= total - 1;
+    if (openExtractBtn) openExtractBtn.disabled = !total || isLoadingPdf || isExtractingText;
+    if (rotateCcwBtn) rotateCcwBtn.disabled = !total || isLoadingPdf;
+    if (rotateCwBtn) rotateCwBtn.disabled = !total || isLoadingPdf;
     zoomLabel.textContent = `${Math.round((state.zoom || 1) * 100)}%`;
-    undoBtn.disabled = !state.canUndo && docUndoBytesStack.length === 0;
-    redoBtn.disabled = !state.canRedo && docRedoBytesStack.length === 0;
+    undoBtn.disabled = isLoadingPdf || (!state.canUndo && docUndoBytesStack.length === 0);
+    redoBtn.disabled = isLoadingPdf || (!state.canRedo && docRedoBytesStack.length === 0);
   }
 
-  // Navigation & Zoom
+  // Navigation, Page Rotation & Zoom
   prevPageBtn.addEventListener("click", () => {
     if (core.getState().pageCount) core.goToPage(Math.max(0, core.getCurrentPage() - 1));
   });
@@ -1204,6 +1398,74 @@ import { buildPdfSpeechIndex, resolveSpokenCommandAgainstPdf } from "./speech-ma
   });
   pageJumpSelect.addEventListener("change", () => {
     if (core.getState().pageCount) core.goToPage(Number(pageJumpSelect.value));
+  });
+
+  async function handleRotatePagesAction({ deltaDegrees = 90, rangeSpec = "" } = {}) {
+    if (!core.getState().pageCount || isLoadingPdf) return;
+    if (core.originalEdit) {
+      core.finishOriginalEdit?.();
+      await commitPendingInlineEditsNow();
+    }
+    const curPageIdx = core.getCurrentPage() || 0;
+    const effectiveSpec = String(rangeSpec || "").trim() || String(curPageIdx + 1);
+    const priorSnap = captureDocSnapshot();
+
+    if (rotateCcwBtn) rotateCcwBtn.disabled = true;
+    if (rotateCwBtn) rotateCwBtn.disabled = true;
+
+    try {
+      const res = await rotatePagesInCore(core, {
+        rangeSpec: effectiveSpec,
+        deltaDegrees,
+        formFields,
+        formValues,
+        fileName,
+        onProgress: (msg) => {
+          if (pagesProgressStatus) pagesProgressStatus.textContent = msg;
+        },
+      });
+      if (priorSnap) {
+        docUndoBytesStack.push(priorSnap);
+        docRedoBytesStack = [];
+      }
+      await loadPdfBytes(res.bytes, fileName, {
+        resetHistory: false,
+        preserveViewport: true,
+        preserveOverlays: false,
+        silent: true,
+      });
+      refreshSplitModalState();
+      const dirText =
+        deltaDegrees === -90
+          ? "90° left"
+          : deltaDegrees === 180
+          ? "180°"
+          : "90° right";
+      const targetText =
+        res.rotatedCount === 1
+          ? `Page ${res.targetIndices[0] + 1}`
+          : `${res.rotatedCount} pages`;
+      logAction("ROTATE", `Rotated ${targetText} (${dirText})`);
+      showStatus(`Rotated ${targetText} ${dirText}. Click ↩ Undo to revert.`, "success", "ROTATED");
+    } catch (err) {
+      console.error(err);
+      showStatus(`Rotate failed: ${err?.message || err}`, "error", "ROTATE");
+    } finally {
+      updateControls();
+    }
+  }
+
+  rotateCcwBtn?.addEventListener("click", (e) => {
+    handleRotatePagesAction({
+      deltaDegrees: -90,
+      rangeSpec: e.shiftKey ? "all" : "",
+    });
+  });
+  rotateCwBtn?.addEventListener("click", (e) => {
+    handleRotatePagesAction({
+      deltaDegrees: 90,
+      rangeSpec: e.shiftKey ? "all" : "",
+    });
   });
   zoomInBtn.addEventListener("click", () => core.zoomIn());
   zoomOutBtn.addEventListener("click", () => core.zoomOut());
@@ -1255,7 +1517,7 @@ import { buildPdfSpeechIndex, resolveSpokenCommandAgainstPdf } from "./speech-ma
         restoredPageObjects: nextObjs,
         silent: true,
       });
-      showStatus("Redid text edit.", "info", "REDO");
+      showStatus("Redid edit.", "info", "REDO");
     }
   }
   undoBtn.addEventListener("click", doUndo);
@@ -1341,9 +1603,9 @@ import { buildPdfSpeechIndex, resolveSpokenCommandAgainstPdf } from "./speech-ma
     btn.addEventListener("click", () => closeModal(btn.dataset.closeModal));
   });
 
-  document.querySelectorAll(".sig-tab").forEach((tab) => {
+  document.querySelectorAll(".sig-tab[data-sig-tab]").forEach((tab) => {
     tab.addEventListener("click", () => {
-      document.querySelectorAll(".sig-tab").forEach((t) => t.classList.remove("active"));
+      document.querySelectorAll(".sig-tab[data-sig-tab]").forEach((t) => t.classList.remove("active"));
       document.querySelectorAll(".sig-panel").forEach((p) => p.classList.remove("active"));
       tab.classList.add("active");
       activeSigTab = tab.dataset.sigTab;
@@ -1455,9 +1717,31 @@ import { buildPdfSpeechIndex, resolveSpokenCommandAgainstPdf } from "./speech-ma
     }
   });
 
-  // Bulk Replace Helper (preserves AcroForms & live overlays)
+  // Bulk Replace Helper (preserves AcroForms & live overlays, including CJK OCR text objects)
   async function runBulkReplace({ find, replace, pageIndex = null, caseSensitive = false }) {
     const priorSnap = captureDocSnapshot();
+
+    // First check live placed text objects (such as CJK OCR overlays)
+    let overlayChanged = 0;
+    const escapedFind = String(find || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    if (escapedFind && Array.isArray(core.pages)) {
+      const rx = new RegExp(escapedFind, caseSensitive ? "g" : "gi");
+      for (const p of core.pages) {
+        if (typeof pageIndex === "number" && pageIndex >= 0 && p.index !== pageIndex) continue;
+        let pageTouched = false;
+        for (const obj of p.objects || []) {
+          if (obj?.type === "text" && obj.text && rx.test(obj.text)) {
+            rx.lastIndex = 0;
+            const matches = obj.text.match(rx);
+            overlayChanged += matches ? matches.length : 1;
+            obj.text = obj.text.replace(rx, replace);
+            pageTouched = true;
+          }
+        }
+        if (pageTouched) core.renderObjects?.(p);
+      }
+    }
+
     const res = await replaceTextWithFallback(core, {
       find,
       replace,
@@ -1468,7 +1752,7 @@ import { buildPdfSpeechIndex, resolveSpokenCommandAgainstPdf } from "./speech-ma
       formValues,
     });
 
-    if (res.changed === 0 && res.fallbackChanged === 0) {
+    if (res.changed === 0 && res.fallbackChanged === 0 && overlayChanged === 0) {
       return { total: 0 };
     }
 
@@ -1483,6 +1767,11 @@ import { buildPdfSpeechIndex, resolveSpokenCommandAgainstPdf } from "./speech-ma
         preserveOverlays: true,
         silent: true,
       });
+    } else if (overlayChanged > 0 && priorSnap) {
+      docUndoBytesStack.push(priorSnap);
+      docRedoBytesStack = [];
+      cachedSpeechIndex = null;
+      updateControls();
     }
 
     if (res.fallbackTargets && res.fallbackTargets.length > 0) {
@@ -1510,9 +1799,10 @@ import { buildPdfSpeechIndex, resolveSpokenCommandAgainstPdf } from "./speech-ma
     }
 
     return {
-      total: res.changed + res.fallbackChanged,
+      total: res.changed + res.fallbackChanged + overlayChanged,
       pdfiumCount: res.changed,
       fallbackCount: res.fallbackChanged,
+      overlayCount: overlayChanged,
     };
   }
 
@@ -1551,6 +1841,946 @@ import { buildPdfSpeechIndex, resolveSpokenCommandAgainstPdf } from "./speech-ma
     }
   });
 
+  // Format Converter Modal Wiring
+  function switchConvertTab(tabName) {
+    document.querySelectorAll(".conv-tab").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.convTab === tabName);
+    });
+    document.querySelectorAll(".conv-panel").forEach((panel) => {
+      panel.classList.toggle("active", panel.id === `conv-panel-${tabName}`);
+    });
+    const hasPdf = Boolean(core.getState().pageCount);
+    if (convNoPdfNotice) convNoPdfNotice.classList.toggle("hidden", hasPdf);
+    if (convExportDocxBtn) convExportDocxBtn.disabled = !hasPdf;
+    if (convExportImgBtn) convExportImgBtn.disabled = !hasPdf;
+  }
+
+  function openConvertModal(preferredTab = null) {
+    if (!convertModal) return;
+    if (convProgressStatus) convProgressStatus.textContent = "";
+    const defaultTab = preferredTab || (core.getState().pageCount ? "from-pdf" : "to-pdf");
+    switchConvertTab(defaultTab);
+    convertModal.classList.remove("hidden");
+  }
+
+  openConvertBtn?.addEventListener("click", () => openConvertModal());
+  emptyConvertBtn?.addEventListener("click", () => openConvertModal("to-pdf"));
+
+  document.querySelectorAll(".conv-tab").forEach((tab) => {
+    tab.addEventListener("click", () => switchConvertTab(tab.dataset.convTab));
+  });
+
+  function renderQueuedConvertFiles() {
+    if (!convFilesList) return;
+    if (!queuedConvertFiles.length) {
+      convFilesList.classList.add("hidden");
+      convFilesList.innerHTML = "";
+      if (convOpenInEditorBtn) convOpenInEditorBtn.disabled = true;
+      if (convDownloadPdfBtn) convDownloadPdfBtn.disabled = true;
+      return;
+    }
+    convFilesList.classList.remove("hidden");
+    convFilesList.innerHTML = "";
+    queuedConvertFiles.forEach((f, idx) => {
+      const row = document.createElement("div");
+      row.className = "conv-file-item";
+      const sizeKb = Math.max(1, Math.round(f.size / 1024));
+      const isImg =
+        /^image\//i.test(f.type || "") || /\.(png|jpe?g|webp|bmp|gif|svg)$/i.test(f.name || "");
+      const rot = queuedConvertRotations[idx] || 0;
+      row.innerHTML = `
+        <span class="conv-file-name">${idx + 1}. ${escapeHtml(f.name)} <small style="color:#64748b;">(${sizeKb} KB${rot ? ` · rotated ${rot}°` : ""})</small></span>
+        <span class="conv-file-btns">
+          ${isImg ? `<button type="button" class="btn btn-xs btn-ghost" data-rot-img="${idx}" title="Rotate image 90° clockwise before converting">↻${rot ? ` ${rot}°` : ""}</button>` : ""}
+          ${queuedConvertFiles.length > 1 ? `<button type="button" class="btn btn-xs btn-ghost" data-move-up="${idx}" title="Move up">↑</button><button type="button" class="btn btn-xs btn-ghost" data-move-down="${idx}" title="Move down">↓</button>` : ""}
+          <button type="button" class="btn btn-xs btn-ghost" data-remove-idx="${idx}" title="Remove">✕</button>
+        </span>
+      `;
+      convFilesList.appendChild(row);
+    });
+
+    convFilesList.querySelectorAll("[data-rot-img]").forEach((b) => {
+      b.addEventListener("click", () => {
+        const i = Number(b.dataset.rotImg);
+        queuedConvertRotations[i] = ((queuedConvertRotations[i] || 0) + 90) % 360;
+        renderQueuedConvertFiles();
+      });
+    });
+    convFilesList.querySelectorAll("[data-move-up]").forEach((b) => {
+      b.addEventListener("click", () => {
+        const i = Number(b.dataset.moveUp);
+        if (i > 0) {
+          [queuedConvertFiles[i - 1], queuedConvertFiles[i]] = [queuedConvertFiles[i], queuedConvertFiles[i - 1]];
+          [queuedConvertRotations[i - 1], queuedConvertRotations[i]] = [queuedConvertRotations[i] || 0, queuedConvertRotations[i - 1] || 0];
+          renderQueuedConvertFiles();
+        }
+      });
+    });
+    convFilesList.querySelectorAll("[data-move-down]").forEach((b) => {
+      b.addEventListener("click", () => {
+        const i = Number(b.dataset.moveDown);
+        if (i < queuedConvertFiles.length - 1) {
+          [queuedConvertFiles[i + 1], queuedConvertFiles[i]] = [queuedConvertFiles[i], queuedConvertFiles[i + 1]];
+          [queuedConvertRotations[i + 1], queuedConvertRotations[i]] = [queuedConvertRotations[i] || 0, queuedConvertRotations[i + 1] || 0];
+          renderQueuedConvertFiles();
+        }
+      });
+    });
+    convFilesList.querySelectorAll("[data-remove-idx]").forEach((b) => {
+      b.addEventListener("click", () => {
+        const rm = Number(b.dataset.removeIdx);
+        queuedConvertFiles.splice(rm, 1);
+        queuedConvertRotations.splice(rm, 1);
+        renderQueuedConvertFiles();
+      });
+    });
+
+    if (convOpenInEditorBtn) convOpenInEditorBtn.disabled = false;
+    if (convDownloadPdfBtn) convDownloadPdfBtn.disabled = false;
+  }
+
+  function addFilesToConverterQueue(files) {
+    const incoming = Array.from(files || []);
+    if (!incoming.length) return;
+    // If a .docx / text document is added, replace queue with that document; if images, append
+    const hasDoc = incoming.some((f) => /\.(docx|doc|txt|md|html?)$/i.test(f.name || ""));
+    if (hasDoc) {
+      queuedConvertFiles = [incoming[0]];
+      queuedConvertRotations = [0];
+    } else {
+      const existingHasDoc = queuedConvertFiles.some((f) => /\.(docx|doc|txt|md|html?)$/i.test(f.name || ""));
+      if (existingHasDoc) {
+        queuedConvertFiles = incoming;
+        queuedConvertRotations = incoming.map(() => 0);
+      } else {
+        queuedConvertFiles = [...queuedConvertFiles, ...incoming];
+        queuedConvertRotations = [...queuedConvertRotations, ...incoming.map(() => 0)];
+      }
+    }
+    renderQueuedConvertFiles();
+  }
+
+  convFilesInput?.addEventListener("change", () => {
+    if (convFilesInput.files?.length) {
+      addFilesToConverterQueue(convFilesInput.files);
+      convFilesInput.value = "";
+    }
+  });
+
+  convDropBox?.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    convDropBox.classList.add("drag-over");
+  });
+  convDropBox?.addEventListener("dragleave", () => convDropBox.classList.remove("drag-over"));
+  convDropBox?.addEventListener("drop", (e) => {
+    e.preventDefault();
+    convDropBox.classList.remove("drag-over");
+    if (e.dataTransfer?.files?.length) {
+      addFilesToConverterQueue(e.dataTransfer.files);
+    }
+  });
+
+  async function runQueuedToPdfConversion({ openInEditor = true } = {}) {
+    if (!queuedConvertFiles.length) return;
+    if (convOpenInEditorBtn) convOpenInEditorBtn.disabled = true;
+    if (convDownloadPdfBtn) convDownloadPdfBtn.disabled = true;
+    try {
+      const res = await convertIncomingFilesToPdf(queuedConvertFiles, {
+        pageSize: convPageSize?.value || "auto",
+        orientation: convOrientation?.value || "auto",
+        margin: convMargin?.value || "compact",
+        rotations: queuedConvertRotations,
+        onProgress: (msg) => {
+          if (convProgressStatus) convProgressStatus.textContent = msg;
+        },
+      });
+      if (openInEditor) {
+        closeModal("convert-modal");
+        queuedConvertFiles = [];
+        queuedConvertRotations = [];
+        renderQueuedConvertFiles();
+        await loadPdfBytes(res.bytes, res.fileName);
+        logAction("CONVERT", `Converted ${res.sourceKind} → ${res.fileName}`);
+        showStatus(`Converted and opened "${res.fileName}".`, "success", "CONVERTED");
+      } else {
+        downloadBytesAsFile(res.bytes, res.fileName, "application/pdf");
+        if (convProgressStatus) convProgressStatus.textContent = `Downloaded "${res.fileName}"!`;
+        logAction("CONVERT", `Downloaded converted PDF "${res.fileName}"`);
+        showStatus(`Converted and downloaded "${res.fileName}".`, "success", "SAVED");
+      }
+    } catch (err) {
+      console.error(err);
+      if (convProgressStatus) convProgressStatus.textContent = `Error: ${err?.message || err}`;
+      showStatus(`Conversion failed: ${err?.message || err}`, "error", "ERROR");
+    } finally {
+      renderQueuedConvertFiles();
+    }
+  }
+
+  convOpenInEditorBtn?.addEventListener("click", () => runQueuedToPdfConversion({ openInEditor: true }));
+  convDownloadPdfBtn?.addEventListener("click", () => runQueuedToPdfConversion({ openInEditor: false }));
+
+  async function handleExportPdfToDocx(modeOverride = null) {
+    if (!core.getState().pageCount) {
+      showStatus("Open a PDF first before converting to Word.", "error", "NO PDF");
+      return;
+    }
+    if (convExportDocxBtn) convExportDocxBtn.disabled = true;
+    try {
+      const mode = modeOverride || convDocxMode?.value || "editable";
+      showStatus("Converting PDF to Word (.docx)...", "info", "CONVERT");
+      const res = await convertPdfToDocx(core, {
+        mode,
+        formFields,
+        formValues,
+        fileName,
+        onProgress: (msg) => {
+          if (convProgressStatus) convProgressStatus.textContent = msg;
+        },
+      });
+      downloadBytesAsFile(res.bytes, res.downloadName, res.mimeType);
+      if (convProgressStatus) convProgressStatus.textContent = `Downloaded "${res.downloadName}"!`;
+      logAction("CONVERT", `Exported PDF → Word "${res.downloadName}"`);
+      showStatus(`Exported Word document "${res.downloadName}".`, "success", "WORD (.DOCX)");
+    } catch (err) {
+      console.error(err);
+      if (convProgressStatus) convProgressStatus.textContent = `Error: ${err?.message || err}`;
+      showStatus(`PDF → Word failed: ${err?.message || err}`, "error", "ERROR");
+    } finally {
+      if (convExportDocxBtn) convExportDocxBtn.disabled = !core.getState().pageCount;
+    }
+  }
+
+  async function handleExportPdfToImages({ formatOverride = null } = {}) {
+    if (!core.getState().pageCount) {
+      showStatus("Open a PDF first before exporting images.", "error", "NO PDF");
+      return;
+    }
+    if (convExportImgBtn) convExportImgBtn.disabled = true;
+    try {
+      const fmt = formatOverride || convImgFormat?.value || "png";
+      const scope = convImgScope?.value || "all";
+      const scale = Number(convImgDpi?.value || 2);
+      showStatus(`Rendering PDF pages to ${fmt.toUpperCase()}...`, "info", "CONVERT");
+      const res = await convertPdfToImages(core, {
+        format: fmt,
+        scale,
+        scope,
+        currentPageIndex: core.getCurrentPage() || 0,
+        formFields,
+        formValues,
+        fileName,
+        onProgress: (msg) => {
+          if (convProgressStatus) convProgressStatus.textContent = msg;
+        },
+      });
+      downloadBytesAsFile(res.bytes, res.downloadName, res.mimeType);
+      if (convProgressStatus) convProgressStatus.textContent = `Downloaded "${res.downloadName}"!`;
+      logAction("CONVERT", `Exported ${res.pageCount} page(s) → "${res.downloadName}"`);
+      showStatus(
+        `Exported ${res.pageCount} page(s) as "${res.downloadName}".`,
+        "success",
+        "IMAGES"
+      );
+    } catch (err) {
+      console.error(err);
+      if (convProgressStatus) convProgressStatus.textContent = `Error: ${err?.message || err}`;
+      showStatus(`PDF → Images failed: ${err?.message || err}`, "error", "ERROR");
+    } finally {
+      if (convExportImgBtn) convExportImgBtn.disabled = !core.getState().pageCount;
+    }
+  }
+
+  convExportDocxBtn?.addEventListener("click", () => handleExportPdfToDocx());
+  convExportImgBtn?.addEventListener("click", () => handleExportPdfToImages());
+
+  // Offline Text Extraction Modal Wiring (Non-Destructive PDF Text + Offline Image/Scan OCR)
+  let userSelectedExtractLangManually = false;
+  extractLangSelect?.addEventListener("change", () => {
+    userSelectedExtractLangManually = true;
+  });
+
+  function getPreferredExtractLang(explicitLang = null) {
+    if (explicitLang) {
+      if (extractLangSelect) extractLangSelect.value = explicitLang;
+      return explicitLang;
+    }
+    if (userSelectedExtractLangManually && extractLangSelect?.value) {
+      return extractLangSelect.value;
+    }
+    const speechLang = speechLangSelect?.value || "english";
+    const inferred = speechLang === "chinese" || speechLang === "auto" ? "chi_sim+eng" : "eng";
+    if (extractLangSelect && !userSelectedExtractLangManually) {
+      extractLangSelect.value = inferred;
+    }
+    return extractLangSelect?.value || inferred;
+  }
+
+  function syncExtractOutputActions() {
+    const hasText = Boolean(extractTextOutput?.value?.trim());
+    if (extractCopyBtn) extractCopyBtn.disabled = !hasText || isExtractingText;
+    if (extractTxtBtn) extractTxtBtn.disabled = !hasText || isExtractingText;
+    if (extractDocxBtn) extractDocxBtn.disabled = !hasText || isExtractingText;
+  }
+
+  extractTextOutput?.addEventListener("input", () => {
+    syncExtractOutputActions();
+    if (extractStatsBadge && extractTextOutput) {
+      const txt = extractTextOutput.value;
+      const lines = txt ? txt.split(/\r?\n/).filter((l) => l.trim()).length : 0;
+      extractStatsBadge.textContent = txt ? `${lines} line(s) · ${txt.length} chars` : "";
+    }
+  });
+
+  async function handleRunTextExtraction({
+    scope = null,
+    mode = null,
+    lang = null,
+    openModal = true,
+  } = {}) {
+    if (!core.getState().pageCount || isExtractingText) return null;
+    if (core.originalEdit) {
+      core.finishOriginalEdit?.();
+      await commitPendingInlineEditsNow();
+    }
+
+    if (scope && extractScopeSelect) extractScopeSelect.value = scope;
+    if (mode && extractModeSelect) extractModeSelect.value = mode;
+    const chosenLang = getPreferredExtractLang(lang);
+    const chosenScope = extractScopeSelect?.value || scope || "current";
+    const chosenMode = extractModeSelect?.value || mode || "auto";
+
+    if (openModal && extractModal) {
+      extractModal.classList.remove("hidden");
+    }
+
+    isExtractingText = true;
+    if (runExtractBtn) {
+      runExtractBtn.disabled = true;
+      runExtractBtn.textContent = "Extracting...";
+    }
+    syncExtractOutputActions();
+    updateControls();
+
+    try {
+      if (extractStatusMsg) {
+        extractStatusMsg.textContent = "Extracting text (100% offline)...";
+      }
+      const res = await extractDocumentText(core, {
+        scope: chosenScope,
+        mode: chosenMode,
+        lang: chosenLang,
+        formFields,
+        formValues,
+        onProgress: (info) => {
+          if (info?.message && extractStatusMsg) {
+            extractStatusMsg.textContent = info.message;
+          }
+        },
+      });
+
+      if (extractTextOutput) {
+        extractTextOutput.value = res.text || "";
+      }
+
+      const methodSummary =
+        res.ocrPagesCount > 0 && res.nativePagesCount > 0
+          ? `${res.nativePagesCount} PDF page(s) + ${res.ocrPagesCount} OCR page(s)`
+          : res.ocrPagesCount > 0
+          ? `Offline OCR (${res.ocrPagesCount} page${res.ocrPagesCount > 1 ? "s" : ""})`
+          : `PDF Vector Text (${res.nativePagesCount} page${res.nativePagesCount > 1 ? "s" : ""})`;
+
+      if (extractStatsBadge) {
+        extractStatsBadge.textContent = res.charCount
+          ? `${res.lineCount} line(s) · ${res.charCount} chars`
+          : "0 chars";
+      }
+
+      if (res.charCount > 0) {
+        if (extractStatusMsg) {
+          extractStatusMsg.textContent = `Extracted via ${methodSummary} — original page untouched.`;
+        }
+        logAction("EXTRACT TEXT", `Extracted ${res.lineCount} line(s) (${methodSummary})`);
+        showStatus(
+          `Extracted ${res.lineCount} line(s) via ${methodSummary}. Copy or save as .txt / .docx.`,
+          "success",
+          "TEXT EXTRACTED"
+        );
+      } else {
+        if (extractStatusMsg) {
+          extractStatusMsg.textContent =
+            "No text detected (try switching OCR Language to '中文 + English' or rotating the page upright).";
+        }
+        showStatus("No text detected on the selected page(s).", "info", "EXTRACT TEXT");
+      }
+      return res;
+    } catch (err) {
+      console.error(err);
+      if (extractStatusMsg) {
+        extractStatusMsg.textContent = `Error: ${err?.message || err}`;
+      }
+      showStatus(`Text extraction failed: ${err?.message || err}`, "error", "EXTRACT ERROR");
+      return null;
+    } finally {
+      isExtractingText = false;
+      if (runExtractBtn) {
+        runExtractBtn.disabled = false;
+        runExtractBtn.textContent = "✨ Extract";
+      }
+      syncExtractOutputActions();
+      updateControls();
+    }
+  }
+
+  openExtractBtn?.addEventListener("click", () => {
+    if (!core.getState().pageCount || isExtractingText) return;
+    getPreferredExtractLang();
+    extractModal?.classList.remove("hidden");
+    handleRunTextExtraction({ openModal: false });
+  });
+
+  runExtractBtn?.addEventListener("click", () => handleRunTextExtraction({ openModal: false }));
+
+  extractCopyBtn?.addEventListener("click", async () => {
+    const text = extractTextOutput?.value || "";
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      extractTextOutput.focus();
+      extractTextOutput.select();
+      document.execCommand("copy");
+    }
+    const prevLabel = extractCopyBtn.textContent;
+    extractCopyBtn.textContent = "✓ Copied!";
+    setTimeout(() => {
+      extractCopyBtn.textContent = prevLabel;
+    }, 1600);
+    showStatus("Copied extracted text to clipboard.", "success", "COPIED");
+  });
+
+  extractTxtBtn?.addEventListener("click", () => {
+    const text = extractTextOutput?.value || "";
+    if (!text) return;
+    const base = String(fileName || "document").replace(/\.[^.]+$/, "");
+    const utf8Bytes = new TextEncoder().encode(text);
+    downloadBytesAsFile(utf8Bytes, `${base}_extracted.txt`, "text/plain;charset=utf-8");
+    logAction("EXTRACT TEXT", `Saved "${base}_extracted.txt"`);
+    showStatus(`Downloaded "${base}_extracted.txt".`, "success", "SAVED .TXT");
+  });
+
+  extractDocxBtn?.addEventListener("click", async () => {
+    const text = extractTextOutput?.value || "";
+    if (!text) return;
+    try {
+      extractDocxBtn.disabled = true;
+      const docx = await buildDocxFromPlainText(text, { fileName });
+      downloadBytesAsFile(docx.bytes, docx.downloadName, docx.mimeType);
+      logAction("EXTRACT TEXT", `Saved "${docx.downloadName}"`);
+      showStatus(`Downloaded Word document "${docx.downloadName}".`, "success", "SAVED .DOCX");
+    } catch (err) {
+      showStatus(`Could not build .docx: ${err?.message || err}`, "error", "ERROR");
+    } finally {
+      syncExtractOutputActions();
+    }
+  });
+
+  // Merge & Split PDF Modal Wiring
+  function compressPageNumbersToRangeString(numsSorted) {
+    if (!numsSorted.length) return "";
+    const groups = [];
+    let start = numsSorted[0];
+    let prev = numsSorted[0];
+    for (let i = 1; i < numsSorted.length; i++) {
+      const cur = numsSorted[i];
+      if (cur === prev + 1) {
+        prev = cur;
+      } else {
+        groups.push(start === prev ? `${start}` : `${start}-${prev}`);
+        start = cur;
+        prev = cur;
+      }
+    }
+    groups.push(start === prev ? `${start}` : `${start}-${prev}`);
+    return groups.join(", ");
+  }
+
+  function syncChipsFromRangeInput() {
+    const total = core.getState().pageCount || 0;
+    selectedChipPages.clear();
+    if (total > 0 && splitRangeInput?.value.trim()) {
+      try {
+        const indices = parsePageRangeSpec(splitRangeInput.value, total);
+        indices.forEach((idx) => selectedChipPages.add(idx + 1));
+      } catch {
+        // Ignore partial typing in range box
+      }
+    }
+    splitPageChips?.querySelectorAll(".page-chip").forEach((chip) => {
+      const p = Number(chip.dataset.pageNum);
+      chip.classList.toggle("selected", selectedChipPages.has(p));
+    });
+  }
+
+  function updateSplitModeUi() {
+    const mode = splitActionMode?.value || "extract";
+    const hasPdf = Boolean(core.getState().pageCount);
+    const isEvery = mode === "every";
+    const isRotate = mode === "rotate";
+    splitEveryGroup?.classList.toggle("hidden", !isEvery);
+    splitRangeGroup?.classList.toggle("hidden", isEvery);
+    splitRotateGroup?.classList.toggle("hidden", !isRotate);
+
+    if (splitRangeLabel) {
+      if (mode === "extract") {
+        splitRangeLabel.innerHTML =
+          'Pages to Extract (e.g. <code>1-3, 5</code> or <code>3, 1, 2</code> to reorder)';
+      } else if (mode === "ranges") {
+        splitRangeLabel.innerHTML =
+          'Comma-Separated Range Groups for .zip (e.g. <code>1-2, 3-4, 5</code>)';
+      } else if (mode === "rotate") {
+        splitRangeLabel.innerHTML =
+          'Pages to Rotate in Current PDF (e.g. <code>1-3, 5</code> or <code>all</code>)';
+      } else if (mode === "delete") {
+        splitRangeLabel.innerHTML =
+          'Pages to Delete from Current PDF (e.g. <code>2, 4-5</code> — Undoable)';
+      }
+    }
+
+    if (splitOpenBtn) {
+      splitOpenBtn.classList.toggle("hidden", mode !== "extract");
+      splitOpenBtn.disabled = !hasPdf;
+    }
+    if (splitRunBtn) {
+      splitRunBtn.disabled = !hasPdf;
+      splitRunBtn.classList.remove("btn-danger", "btn-primary");
+      if (mode === "delete") {
+        splitRunBtn.classList.add("btn-danger");
+        splitRunBtn.textContent = "🗑️ Delete Selected Pages";
+      } else if (mode === "rotate") {
+        splitRunBtn.classList.add("btn-primary");
+        splitRunBtn.textContent = "🔄 Rotate Selected Pages";
+      } else {
+        splitRunBtn.classList.add("btn-primary");
+        splitRunBtn.textContent =
+          mode === "extract" ? "⬇ Extract & Download PDF" : "⬇ Split & Download .zip";
+      }
+    }
+  }
+
+  function refreshSplitModalState() {
+    const total = core.getState().pageCount || 0;
+    const hasPdf = total > 0;
+    if (mergeAddCurrentBtn) mergeAddCurrentBtn.disabled = !hasPdf;
+
+    if (splitDocInfo) {
+      splitDocInfo.textContent = hasPdf
+        ? `${fileName} (${total} page${total > 1 ? "s" : ""})`
+        : "No PDF currently open — choose a PDF to split or extract:";
+    }
+    splitControlsWrap?.classList.toggle("disabled-area", !hasPdf);
+
+    if (splitPageChips) {
+      splitPageChips.innerHTML = "";
+      if (hasPdf) {
+        const curPage1Based = (core.getCurrentPage() || 0) + 1;
+        if (!splitRangeInput.value.trim()) {
+          splitRangeInput.value = total > 1 ? `1-${Math.min(2, total)}` : "1";
+        }
+        for (let p = 1; p <= total; p++) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "page-chip";
+          btn.dataset.pageNum = String(p);
+          btn.textContent = String(p);
+          btn.title = p === curPage1Based ? `Page ${p} (current view)` : `Page ${p}`;
+          btn.addEventListener("click", () => {
+            if (selectedChipPages.has(p)) selectedChipPages.delete(p);
+            else selectedChipPages.add(p);
+            const sorted = Array.from(selectedChipPages).sort((a, b) => a - b);
+            splitRangeInput.value =
+              splitActionMode?.value === "ranges"
+                ? sorted.join(", ")
+                : compressPageNumbersToRangeString(sorted);
+            syncChipsFromRangeInput();
+          });
+          splitPageChips.appendChild(btn);
+        }
+        syncChipsFromRangeInput();
+      }
+    }
+    updateSplitModeUi();
+  }
+
+  function switchPagesTab(tabName) {
+    document.querySelectorAll(".pages-tab").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.pagesTab === tabName);
+    });
+    document.querySelectorAll(".pages-panel").forEach((panel) => {
+      panel.classList.toggle("active", panel.id === `pages-panel-${tabName}`);
+    });
+    refreshSplitModalState();
+  }
+
+  function openPagesModal(preferredTab = null) {
+    if (!pagesModal) return;
+    if (pagesProgressStatus) pagesProgressStatus.textContent = "";
+    const tab = preferredTab || "merge";
+    switchPagesTab(tab);
+    renderQueuedMergeItems();
+    pagesModal.classList.remove("hidden");
+  }
+
+  openPagesBtn?.addEventListener("click", () => openPagesModal(core.getState().pageCount > 1 ? "split" : "merge"));
+  emptyPagesBtn?.addEventListener("click", () => openPagesModal("merge"));
+
+  document.querySelectorAll(".pages-tab").forEach((tab) => {
+    tab.addEventListener("click", () => switchPagesTab(tab.dataset.pagesTab));
+  });
+
+  function renderQueuedMergeItems() {
+    if (!mergeFilesList) return;
+    const hasItems = queuedMergeItems.length > 0;
+    mergeFilesList.classList.toggle("hidden", !hasItems);
+    mergeClearBtn?.classList.toggle("hidden", !hasItems);
+    if (mergeOpenBtn) mergeOpenBtn.disabled = !hasItems;
+    if (mergeDownloadBtn) mergeDownloadBtn.disabled = !hasItems;
+
+    if (!hasItems) {
+      mergeFilesList.innerHTML = "";
+      return;
+    }
+
+    mergeFilesList.innerHTML = "";
+    queuedMergeItems.forEach((item, idx) => {
+      const row = document.createElement("div");
+      row.className = "merge-item-row";
+      row.innerHTML = `
+        <div class="merge-item-meta">
+          <span class="merge-item-title" title="${escapeHtml(item.name)}">${idx + 1}. ${escapeHtml(item.name)}</span>
+          <span class="merge-page-badge">${item.pageCount} p</span>
+        </div>
+        <input
+          type="text"
+          class="merge-range-input"
+          data-range-idx="${idx}"
+          value="${escapeHtml(item.rangeSpec || "")}"
+          placeholder="All (e.g. 1-${item.pageCount})"
+          title="Leave blank for all ${item.pageCount} page(s), or enter a range like 1-2, 4"
+        />
+        <span class="conv-file-btns">
+          ${queuedMergeItems.length > 1 ? `<button type="button" class="btn btn-xs btn-ghost" data-m-up="${idx}" title="Move up">↑</button><button type="button" class="btn btn-xs btn-ghost" data-m-down="${idx}" title="Move down">↓</button>` : ""}
+          <button type="button" class="btn btn-xs btn-ghost" data-m-del="${idx}" title="Remove">✕</button>
+        </span>
+      `;
+      mergeFilesList.appendChild(row);
+    });
+
+    mergeFilesList.querySelectorAll("[data-range-idx]").forEach((inp) => {
+      inp.addEventListener("input", () => {
+        const i = Number(inp.dataset.rangeIdx);
+        if (queuedMergeItems[i]) queuedMergeItems[i].rangeSpec = inp.value;
+      });
+    });
+    mergeFilesList.querySelectorAll("[data-m-up]").forEach((b) => {
+      b.addEventListener("click", () => {
+        const i = Number(b.dataset.mUp);
+        if (i > 0) {
+          [queuedMergeItems[i - 1], queuedMergeItems[i]] = [queuedMergeItems[i], queuedMergeItems[i - 1]];
+          renderQueuedMergeItems();
+        }
+      });
+    });
+    mergeFilesList.querySelectorAll("[data-m-down]").forEach((b) => {
+      b.addEventListener("click", () => {
+        const i = Number(b.dataset.mDown);
+        if (i < queuedMergeItems.length - 1) {
+          [queuedMergeItems[i + 1], queuedMergeItems[i]] = [queuedMergeItems[i], queuedMergeItems[i + 1]];
+          renderQueuedMergeItems();
+        }
+      });
+    });
+    mergeFilesList.querySelectorAll("[data-m-del]").forEach((b) => {
+      b.addEventListener("click", () => {
+        queuedMergeItems.splice(Number(b.dataset.mDel), 1);
+        renderQueuedMergeItems();
+      });
+    });
+  }
+
+  async function addFilesToMergeQueue(fileList) {
+    const files = Array.from(fileList || []);
+    if (!files.length) return;
+    try {
+      for (const f of files) {
+        if (pagesProgressStatus) pagesProgressStatus.textContent = `Inspecting "${f.name}"...`;
+        const item = await prepareMergeItemFromFile(f, {
+          onProgress: (msg) => {
+            if (pagesProgressStatus) pagesProgressStatus.textContent = msg;
+          },
+        });
+        queuedMergeItems.push(item);
+      }
+      if (pagesProgressStatus) {
+        const totalPages = queuedMergeItems.reduce((acc, it) => acc + it.pageCount, 0);
+        pagesProgressStatus.textContent = `${queuedMergeItems.length} file(s) queued (${totalPages} total pages).`;
+      }
+      renderQueuedMergeItems();
+    } catch (err) {
+      console.error(err);
+      if (pagesProgressStatus) pagesProgressStatus.textContent = `Error: ${err?.message || err}`;
+      showStatus(`Could not queue file for merge: ${err?.message || err}`, "error", "MERGE");
+    }
+  }
+
+  mergeFilesInput?.addEventListener("change", async () => {
+    if (mergeFilesInput.files?.length) {
+      await addFilesToMergeQueue(mergeFilesInput.files);
+      mergeFilesInput.value = "";
+    }
+  });
+
+  mergeDropBox?.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    mergeDropBox.classList.add("drag-over");
+  });
+  mergeDropBox?.addEventListener("dragleave", () => mergeDropBox.classList.remove("drag-over"));
+  mergeDropBox?.addEventListener("drop", async (e) => {
+    e.preventDefault();
+    mergeDropBox.classList.remove("drag-over");
+    if (e.dataTransfer?.files?.length) {
+      await addFilesToMergeQueue(e.dataTransfer.files);
+    }
+  });
+
+  mergeAddCurrentBtn?.addEventListener("click", async () => {
+    if (!core.getState().pageCount) return;
+    try {
+      mergeAddCurrentBtn.disabled = true;
+      if (pagesProgressStatus) pagesProgressStatus.textContent = `Capturing active PDF "${fileName}"...`;
+      const exported = await exportHybridPdf(core, {
+        formFields,
+        formValues,
+        flattenForms: false,
+      });
+      queuedMergeItems.push({
+        name: `${fileName} (open)`,
+        baseName: fileName.replace(/\.pdf$/i, ""),
+        bytes: exported.bytes,
+        pageCount: core.getState().pageCount,
+        rangeSpec: "",
+      });
+      if (pagesProgressStatus) pagesProgressStatus.textContent = `Added "${fileName}" to merge queue.`;
+      renderQueuedMergeItems();
+    } catch (err) {
+      showStatus(`Could not add active PDF: ${err?.message || err}`, "error", "MERGE");
+    } finally {
+      mergeAddCurrentBtn.disabled = !core.getState().pageCount;
+    }
+  });
+
+  mergeClearBtn?.addEventListener("click", () => {
+    queuedMergeItems = [];
+    if (pagesProgressStatus) pagesProgressStatus.textContent = "";
+    renderQueuedMergeItems();
+  });
+
+  async function executeMergeQueue({ openInEditor = true } = {}) {
+    if (!queuedMergeItems.length) return;
+    if (mergeOpenBtn) mergeOpenBtn.disabled = true;
+    if (mergeDownloadBtn) mergeDownloadBtn.disabled = true;
+    try {
+      const res = await mergePdfItems(queuedMergeItems, {
+        onProgress: (msg) => {
+          if (pagesProgressStatus) pagesProgressStatus.textContent = msg;
+        },
+      });
+      if (openInEditor) {
+        closeModal("pages-modal");
+        const mergedCount = queuedMergeItems.length;
+        queuedMergeItems = [];
+        renderQueuedMergeItems();
+        await loadPdfBytes(res.bytes, res.fileName);
+        logAction("MERGE", `Merged ${mergedCount} file(s) → ${res.fileName} (${res.pageCount} pages)`);
+        showStatus(`Merged into "${res.fileName}" (${res.pageCount} pages).`, "success", "MERGED");
+      } else {
+        downloadBytesAsFile(res.bytes, res.fileName, "application/pdf");
+        if (pagesProgressStatus) {
+          pagesProgressStatus.textContent = `Downloaded "${res.fileName}" (${res.pageCount} pages)!`;
+        }
+        logAction("MERGE", `Downloaded merged PDF "${res.fileName}" (${res.pageCount} pages)`);
+        showStatus(`Merged and downloaded "${res.fileName}" (${res.pageCount} pages).`, "success", "SAVED");
+      }
+    } catch (err) {
+      console.error(err);
+      if (pagesProgressStatus) pagesProgressStatus.textContent = `Error: ${err?.message || err}`;
+      showStatus(`Merge failed: ${err?.message || err}`, "error", "MERGE");
+    } finally {
+      renderQueuedMergeItems();
+    }
+  }
+
+  mergeOpenBtn?.addEventListener("click", () => executeMergeQueue({ openInEditor: true }));
+  mergeDownloadBtn?.addEventListener("click", () => executeMergeQueue({ openInEditor: false }));
+
+  splitFileInput?.addEventListener("change", async () => {
+    const f = splitFileInput.files?.[0];
+    if (!f) return;
+    const buf = await f.arrayBuffer();
+    await loadPdfBytes(new Uint8Array(buf), f.name);
+    splitFileInput.value = "";
+    if (splitRangeInput) splitRangeInput.value = "";
+    refreshSplitModalState();
+  });
+
+  splitActionMode?.addEventListener("change", updateSplitModeUi);
+  splitRangeInput?.addEventListener("input", syncChipsFromRangeInput);
+
+  splitSelectAllBtn?.addEventListener("click", () => {
+    const total = core.getState().pageCount || 0;
+    if (!total) return;
+    splitRangeInput.value = total === 1 ? "1" : `1-${total}`;
+    syncChipsFromRangeInput();
+  });
+
+  splitClearSelBtn?.addEventListener("click", () => {
+    splitRangeInput.value = "";
+    syncChipsFromRangeInput();
+    splitRangeInput.focus();
+  });
+
+  async function handleExtractPagesAction(rangeSpec, { openInEditor = false } = {}) {
+    if (!core.getState().pageCount) {
+      showStatus("Open a PDF first before extracting pages.", "error", "NO PDF");
+      return;
+    }
+    const res = await extractPagesFromCore(core, rangeSpec, {
+      formFields,
+      formValues,
+      fileName,
+      onProgress: (msg) => {
+        if (pagesProgressStatus) pagesProgressStatus.textContent = msg;
+      },
+    });
+    if (openInEditor) {
+      closeModal("pages-modal");
+      await loadPdfBytes(res.bytes, res.fileName);
+      logAction("EXTRACT", `Extracted ${res.pageCount} page(s) (${rangeSpec}) → ${res.fileName}`);
+      showStatus(`Opened extracted PDF "${res.fileName}" (${res.pageCount} page${res.pageCount > 1 ? "s" : ""}).`, "success", "EXTRACTED");
+    } else {
+      downloadBytesAsFile(res.bytes, res.fileName, "application/pdf");
+      if (pagesProgressStatus) pagesProgressStatus.textContent = `Downloaded "${res.fileName}"!`;
+      logAction("EXTRACT", `Downloaded ${res.pageCount} extracted page(s) → "${res.fileName}"`);
+      showStatus(`Downloaded extracted PDF "${res.fileName}" (${res.pageCount} page${res.pageCount > 1 ? "s" : ""}).`, "success", "EXTRACTED");
+    }
+  }
+
+  async function handleDeletePagesAction(rangeSpec) {
+    if (!core.getState().pageCount) {
+      showStatus("Open a PDF first before deleting pages.", "error", "NO PDF");
+      return;
+    }
+    if (core.originalEdit) {
+      core.finishOriginalEdit?.();
+      await commitPendingInlineEditsNow();
+    }
+    const priorSnap = captureDocSnapshot();
+    const res = await deletePagesFromCore(core, rangeSpec, {
+      formFields,
+      formValues,
+      fileName,
+      onProgress: (msg) => {
+        if (pagesProgressStatus) pagesProgressStatus.textContent = msg;
+      },
+    });
+    if (priorSnap) {
+      docUndoBytesStack.push(priorSnap);
+      docRedoBytesStack = [];
+    }
+    await loadPdfBytes(res.bytes, fileName, {
+      resetHistory: false,
+      preserveViewport: false,
+      preserveOverlays: false,
+      silent: true,
+    });
+    if (splitRangeInput) splitRangeInput.value = "";
+    refreshSplitModalState();
+    logAction("PAGES", `Deleted ${res.deletedCount} page(s) (${rangeSpec}); ${res.remainingCount} remaining`);
+    showStatus(
+      `Deleted ${res.deletedCount} page(s) (${res.remainingCount} page${res.remainingCount > 1 ? "s" : ""} left). Click ↩ Undo to restore.`,
+      "success",
+      "DELETED PAGES"
+    );
+  }
+
+  async function handleSplitToZipAction({ mode = "every", everyN = 1, rangesSpec = "" } = {}) {
+    if (!core.getState().pageCount) {
+      showStatus("Open a PDF first before splitting pages.", "error", "NO PDF");
+      return;
+    }
+    const res = await splitCorePdfToZip(core, {
+      mode,
+      everyN,
+      rangesSpec,
+      formFields,
+      formValues,
+      fileName,
+      onProgress: (msg) => {
+        if (pagesProgressStatus) pagesProgressStatus.textContent = msg;
+      },
+    });
+    downloadBytesAsFile(res.bytes, res.downloadName, res.mimeType);
+    if (pagesProgressStatus) pagesProgressStatus.textContent = `Downloaded "${res.downloadName}"!`;
+    logAction("SPLIT", `Split PDF into ${res.partCount} file(s) → "${res.downloadName}"`);
+    showStatus(
+      `Split PDF into ${res.partCount} file(s) ("${res.downloadName}").`,
+      "success",
+      "SPLIT"
+    );
+  }
+
+  splitOpenBtn?.addEventListener("click", async () => {
+    try {
+      splitOpenBtn.disabled = true;
+      splitRunBtn.disabled = true;
+      await handleExtractPagesAction(splitRangeInput?.value || "1", { openInEditor: true });
+    } catch (err) {
+      if (pagesProgressStatus) pagesProgressStatus.textContent = `Error: ${err?.message || err}`;
+      showStatus(`Extract failed: ${err?.message || err}`, "error", "EXTRACT");
+    } finally {
+      updateSplitModeUi();
+    }
+  });
+
+  splitRunBtn?.addEventListener("click", async () => {
+    const mode = splitActionMode?.value || "extract";
+    try {
+      splitRunBtn.disabled = true;
+      if (splitOpenBtn) splitOpenBtn.disabled = true;
+      if (mode === "extract") {
+        await handleExtractPagesAction(splitRangeInput?.value || "1", { openInEditor: false });
+      } else if (mode === "every") {
+        await handleSplitToZipAction({ mode: "every", everyN: Number(splitEveryN?.value || 1) });
+      } else if (mode === "ranges") {
+        await handleSplitToZipAction({ mode: "ranges", rangesSpec: splitRangeInput?.value || "" });
+      } else if (mode === "rotate") {
+        await handleRotatePagesAction({
+          deltaDegrees: Number(splitRotateDeg?.value || 90),
+          rangeSpec: splitRangeInput?.value || "all",
+        });
+        closeModal("pages-modal");
+      } else if (mode === "delete") {
+        await handleDeletePagesAction(splitRangeInput?.value || "");
+        closeModal("pages-modal");
+      }
+    } catch (err) {
+      if (pagesProgressStatus) pagesProgressStatus.textContent = `Error: ${err?.message || err}`;
+      showStatus(`Page operation failed: ${err?.message || err}`, "error", "PAGES");
+    } finally {
+      updateSplitModeUi();
+    }
+  });
+
   verbalHelpBtn.addEventListener("click", () => {
     examplesPopover.classList.add("hidden");
     helpModal.classList.remove("hidden");
@@ -1569,6 +2799,21 @@ import { buildPdfSpeechIndex, resolveSpokenCommandAgainstPdf } from "./speech-ma
     if (cmd.type === "redo") return doRedo();
     if (cmd.type === "zoom_in") return core.zoomIn();
     if (cmd.type === "zoom_out") return core.zoomOut();
+    if (cmd.type === "open_converter") {
+      if (fromSpeech) verbalInput.value = "";
+      openConvertModal();
+      return;
+    }
+    if (cmd.type === "open_merge") {
+      if (fromSpeech) verbalInput.value = "";
+      openPagesModal("merge");
+      return;
+    }
+    if (cmd.type === "open_split") {
+      if (fromSpeech) verbalInput.value = "";
+      openPagesModal("split");
+      return;
+    }
 
     if (!core.getState().pageCount) {
       showStatus("Open a PDF (or click Sample) before running commands.", "error", "NO PDF");
@@ -1838,6 +3083,52 @@ import { buildPdfSpeechIndex, resolveSpokenCommandAgainstPdf } from "./speech-ma
         if (fromSpeech) verbalInput.value = "";
         exportPdfBtn.click();
         break;
+      case "export_word":
+        if (fromSpeech) verbalInput.value = "";
+        await handleExportPdfToDocx("editable");
+        break;
+      case "export_images":
+        if (fromSpeech) verbalInput.value = "";
+        await handleExportPdfToImages({ formatOverride: cmd.format || "png" });
+        break;
+      case "split_pdf":
+        if (fromSpeech) verbalInput.value = "";
+        await handleSplitToZipAction({
+          mode: cmd.mode || "every",
+          everyN: cmd.everyN || 1,
+          rangesSpec: cmd.rangesSpec || "",
+        });
+        break;
+      case "extract_pages":
+        if (fromSpeech) verbalInput.value = "";
+        await handleExtractPagesAction(cmd.rangeSpec, { openInEditor: false });
+        break;
+      case "delete_pages":
+        if (fromSpeech) verbalInput.value = "";
+        await handleDeletePagesAction(cmd.rangeSpec);
+        break;
+      case "rotate_pages": {
+        if (fromSpeech) verbalInput.value = "";
+        const spec =
+          cmd.rangeSpec ||
+          (typeof cmd.pageIndex === "number" && cmd.pageIndex >= 0
+            ? String(cmd.pageIndex + 1)
+            : "");
+        await handleRotatePagesAction({
+          deltaDegrees: cmd.deltaDegrees || 90,
+          rangeSpec: spec,
+        });
+        break;
+      }
+      case "extract_text":
+        if (fromSpeech) verbalInput.value = "";
+        await handleRunTextExtraction({
+          scope: cmd.scope || "current",
+          mode: cmd.mode || "auto",
+          lang: cmd.lang || null,
+          openModal: true,
+        });
+        break;
       default:
         showStatus(
           `Didn't recognize "${raw}". Click "Examples ▾" to see supported commands.`,
@@ -2069,6 +3360,9 @@ import { buildPdfSpeechIndex, resolveSpokenCommandAgainstPdf } from "./speech-ma
       examplesPopover.classList.add("hidden");
       closeModal("signature-modal");
       closeModal("find-modal");
+      closeModal("extract-modal");
+      closeModal("convert-modal");
+      closeModal("pages-modal");
       closeModal("help-modal");
     } else if (
       (e.ctrlKey || e.metaKey) &&

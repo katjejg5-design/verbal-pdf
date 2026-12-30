@@ -18,10 +18,16 @@
           <span class="brand-name">VerbalPDF</span>
         </div>
 
-        <label class="btn btn-secondary" for="pdf-upload-input" title="Open a PDF from your computer">
-          📂 Open PDF
+        <label class="btn btn-secondary" for="pdf-upload-input" title="Open a PDF, Word (.docx), or Image file">
+          📂 Open File
         </label>
-        <input id="pdf-upload-input" type="file" accept="application/pdf,.pdf" hidden />
+        <input
+          id="pdf-upload-input"
+          type="file"
+          accept="application/pdf,.pdf,.docx,image/png,image/jpeg,image/webp,image/bmp,image/gif,image/svg+xml,.png,.jpg,.jpeg,.webp,.bmp,.svg,.txt,.md"
+          multiple
+          hidden
+        />
         <button id="load-sample-btn" class="btn btn-ghost" title="Load a 2-page sample fillable agreement">
           ✨ Sample
         </button>
@@ -41,6 +47,15 @@
         </button>
         <button id="find-replace-btn" class="primary-tool-btn action-only" title="Find &amp; Replace words across the PDF (Ctrl+F)" disabled>
           🔍 Replace
+        </button>
+        <button id="open-extract-btn" class="primary-tool-btn action-only" title="Extract text from PDF pages, scanned documents, or images (100% offline OCR)" disabled>
+          📋 Extract Text
+        </button>
+        <button id="open-convert-btn" class="primary-tool-btn action-only" title="Convert PDF ↔ Word (.docx) or PDF ↔ Images (.png / .jpg)">
+          🔄 Convert
+        </button>
+        <button id="open-pages-btn" class="primary-tool-btn action-only" title="Merge multiple PDFs or Split / Extract / Delete pages">
+          📑 Merge / Split
         </button>
       </nav>
 
@@ -91,6 +106,13 @@
           <button type="button" class="cmd-chip" data-cmd="add date" data-autorun="true">📅 Stamp today's date</button>
           <button type="button" class="cmd-chip" data-cmd="check format" data-autorun="true">✓ Audit resume format</button>
           <button type="button" class="cmd-chip" data-cmd="fix format" data-autorun="true">✨ Auto-fix format issues</button>
+          <button type="button" class="cmd-chip" data-cmd="convert to word" data-autorun="true">📄 Export PDF to Word (.docx)</button>
+          <button type="button" class="cmd-chip" data-cmd="convert to png" data-autorun="true">🖼️ Export PDF to PNG images</button>
+          <button type="button" class="cmd-chip" data-cmd="merge pdf" data-autorun="true">🔗 Merge multiple PDFs</button>
+          <button type="button" class="cmd-chip" data-cmd="split pdf" data-autorun="true">✂️ Split PDF pages (.zip)</button>
+          <button type="button" class="cmd-chip" data-cmd="extract text" data-autorun="true">📋 Extract text (PDF / Image OCR)</button>
+          <button type="button" class="cmd-chip" data-cmd="rotate page" data-autorun="true">↻ Rotate current page 90°</button>
+          <button type="button" class="cmd-chip" data-cmd="extract pages 1-1">📑 Extract specific pages</button>
           <div class="popover-footer">
             <button id="verbal-help-btn" type="button" class="link-btn">View full command guide →</button>
           </div>
@@ -128,6 +150,9 @@
             </select>
             <span id="page-indicator" class="sr-only">Page 0 / 0</span>
             <button id="next-page-btn" class="btn btn-icon btn-sm" title="Next page" disabled>▶</button>
+            <span class="pager-sep" aria-hidden="true"></span>
+            <button id="rotate-ccw-btn" class="btn btn-icon btn-sm" title="Rotate current page 90° left / counter-clockwise (Hold Shift to rotate all pages)" disabled>↺</button>
+            <button id="rotate-cw-btn" class="btn btn-ghost btn-sm rotate-page-btn" title="Rotate current page 90° right / clockwise (Hold Shift to rotate all pages)" disabled>↻ Rotate</button>
           </div>
 
           <!-- Contextual Sub-Tools (only shown in "Fill & Mark" mode) -->
@@ -158,13 +183,15 @@
           <div id="dropzone-empty" class="dropzone-empty">
             <div class="dropzone-card">
               <div class="dropzone-icon">📄</div>
-              <h2>Open or drop a PDF to begin</h2>
+              <h2>Open or drop a PDF, Word, or Image to begin</h2>
               <p>
-                Click any sentence to edit words in place, fill forms, add signatures, or speak commands offline—100% locally in your browser.
+                Edit PDF sentences in place, <strong>extract text from PDFs &amp; images (offline OCR)</strong>, fill forms, sign, <strong>Merge &amp; Split PDFs</strong>, convert <strong>Word &amp; Images ↔ PDF</strong>, or speak commands—100% offline.
               </p>
               <div class="dropzone-cta">
-                <label class="btn btn-primary btn-lg" for="pdf-upload-input">📂 Choose PDF File</label>
+                <label class="btn btn-primary btn-lg" for="pdf-upload-input">📂 Open PDF / Word / Image</label>
                 <button id="empty-sample-btn" class="btn btn-secondary btn-lg">✨ Try Sample Agreement</button>
+                <button id="empty-pages-btn" class="btn btn-secondary btn-lg">📑 Merge / Split PDF</button>
+                <button id="empty-convert-btn" class="btn btn-secondary btn-lg">🔄 Format Converter</button>
               </div>
             </div>
           </div>
@@ -394,6 +421,349 @@
     </div>
   </div>
 
+  <!-- Extract Text Modal (100% Offline PDF Text + Image/Scan OCR) -->
+  <div id="extract-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="extract-modal-title">
+    <div class="modal-card modal-extract">
+      <div class="modal-header">
+        <h2 id="extract-modal-title">📋 Extract Text (100% Offline PDF &amp; Image OCR)</h2>
+        <button class="modal-close" data-close-modal="extract-modal">&times;</button>
+      </div>
+
+      <div class="modal-body">
+        <div class="extract-controls-grid">
+          <div>
+            <label class="field-label" for="extract-scope-select">Pages</label>
+            <select id="extract-scope-select">
+              <option value="current" selected>Current Page</option>
+              <option value="all">All Pages</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label" for="extract-mode-select">Extraction Mode</label>
+            <select id="extract-mode-select">
+              <option value="auto" selected>Auto (PDF Text + OCR Images)</option>
+              <option value="ocr">Force Offline OCR</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label" for="extract-lang-select">OCR Language</label>
+            <select id="extract-lang-select">
+              <option value="eng" selected>English</option>
+              <option value="chi_sim+eng">中文 + English</option>
+              <option value="chi_sim">中文 (Chinese)</option>
+            </select>
+          </div>
+          <div class="extract-run-col">
+            <button type="button" id="run-extract-btn" class="btn btn-primary">
+              ✨ Extract
+            </button>
+          </div>
+        </div>
+
+        <div class="extract-status-row">
+          <span id="extract-status-msg" class="extract-status-msg">Ready to extract text without modifying your PDF or image.</span>
+          <span id="extract-stats-badge" class="extract-stats-badge"></span>
+        </div>
+
+        <textarea
+          id="extract-text-output"
+          class="extract-text-output"
+          rows="12"
+          placeholder="Extracted text will appear here — you can edit, select, copy, or save it as .txt or .docx..."
+        ></textarea>
+      </div>
+
+      <div class="modal-footer extract-footer">
+        <button type="button" id="extract-copy-btn" class="btn btn-primary" disabled>
+          📋 Copy Text
+        </button>
+        <button type="button" id="extract-txt-btn" class="btn btn-secondary" disabled>
+          ⬇ Save .txt
+        </button>
+        <button type="button" id="extract-docx-btn" class="btn btn-secondary" disabled>
+          ⬇ Save .docx
+        </button>
+        <button type="button" class="btn btn-ghost" data-close-modal="extract-modal">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Format Converter Modal (PDF <-> Word / Images) -->
+  <div id="convert-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="convert-modal-title">
+    <div class="modal-card modal-conv">
+      <div class="modal-header">
+        <h2 id="convert-modal-title">🔄 Local Format Converter (100% Offline)</h2>
+        <button class="modal-close" data-close-modal="convert-modal">&times;</button>
+      </div>
+
+      <div class="modal-body">
+        <div class="sig-tabs conv-tabs">
+          <button type="button" class="sig-tab conv-tab active" data-conv-tab="to-pdf">
+            📥 Word / Images → PDF
+          </button>
+          <button type="button" class="sig-tab conv-tab" data-conv-tab="from-pdf">
+            📤 Current PDF → Word / Images
+          </button>
+        </div>
+
+        <!-- Tab 1: Word (.docx) & Images -> PDF -->
+        <div id="conv-panel-to-pdf" class="conv-panel active">
+          <label id="conv-drop-box" class="conv-drop-box" for="conv-files-input">
+            <div class="conv-drop-title">📂 Click or drop Word (<code>.docx</code>) or Images (<code>.png</code>, <code>.jpg</code>, <code>.webp</code>, <code>.bmp</code>, <code>.svg</code>)</div>
+            <div class="conv-drop-sub">Select multiple images to combine them into a multi-page PDF</div>
+            <input
+              id="conv-files-input"
+              type="file"
+              accept=".docx,.txt,.md,.html,image/png,image/jpeg,image/webp,image/bmp,image/gif,image/svg+xml,.png,.jpg,.jpeg,.webp,.bmp,.svg"
+              multiple
+              hidden
+            />
+          </label>
+
+          <div id="conv-files-list" class="conv-files-list hidden"></div>
+
+          <div id="conv-image-options" class="conv-options-grid">
+            <div>
+              <label class="field-label" for="conv-page-size">Page Size (for Images)</label>
+              <select id="conv-page-size">
+                <option value="auto" selected>Auto (Fit Each Image)</option>
+                <option value="a4">A4 (210 × 297 mm)</option>
+                <option value="letter">US Letter (8.5 × 11 in)</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label" for="conv-orientation">Orientation</label>
+              <select id="conv-orientation">
+                <option value="auto" selected>Auto (Match Image)</option>
+                <option value="portrait">Portrait</option>
+                <option value="landscape">Landscape</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label" for="conv-margin">Page Margin</label>
+              <select id="conv-margin">
+                <option value="compact" selected>Compact</option>
+                <option value="none">None (Full-Bleed)</option>
+                <option value="standard">Standard</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="conv-actions-row">
+            <button type="button" id="conv-open-in-editor-btn" class="btn btn-primary" disabled>
+              ✏️ Convert &amp; Open in VerbalPDF
+            </button>
+            <button type="button" id="conv-download-pdf-btn" class="btn btn-secondary" disabled>
+              ⬇ Convert &amp; Download PDF
+            </button>
+          </div>
+        </div>
+
+        <!-- Tab 2: Current PDF -> Word (.docx) / Images (.png, .jpg, .zip) -->
+        <div id="conv-panel-from-pdf" class="conv-panel">
+          <div id="conv-no-pdf-notice" class="conv-notice hidden">
+            Open a PDF first (or click <strong>✨ Sample</strong>) to export it to Word or Images.
+          </div>
+
+          <div class="conv-cards-stack">
+            <div class="conv-export-card">
+              <div class="conv-card-head">
+                <div>
+                  <h3>📄 PDF → Word (<code>.docx</code>)</h3>
+                  <p>Exports a native Microsoft Word <code>.docx</code> document including your VerbalPDF edits, filled forms, and signatures.</p>
+                </div>
+              </div>
+              <div class="conv-card-controls">
+                <select id="conv-docx-mode" aria-label="Word export mode">
+                  <option value="editable" selected>Editable Paragraphs &amp; Headings (auto-image for scanned pages)</option>
+                  <option value="visual">Exact Page Visual Layout (high-DPI page images in Word)</option>
+                </select>
+                <button type="button" id="conv-export-docx-btn" class="btn btn-primary">
+                  ⬇ Download .docx
+                </button>
+              </div>
+            </div>
+
+            <div class="conv-export-card">
+              <div class="conv-card-head">
+                <div>
+                  <h3>🖼️ PDF → Images (<code>.png</code> / <code>.jpg</code>)</h3>
+                  <p>Renders crisp images of your edited PDF (multi-page exports download cleanly as a single <code>.zip</code>).</p>
+                </div>
+              </div>
+              <div class="conv-options-grid">
+                <div>
+                  <label class="field-label" for="conv-img-format">Format</label>
+                  <select id="conv-img-format">
+                    <option value="png" selected>PNG (Lossless Sharp Text)</option>
+                    <option value="jpg">JPG (Smaller File Size)</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="field-label" for="conv-img-scope">Pages</label>
+                  <select id="conv-img-scope">
+                    <option value="all" selected>All Pages (.zip if multi-page)</option>
+                    <option value="current">Current Page Only</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="field-label" for="conv-img-dpi">Resolution</label>
+                  <select id="conv-img-dpi">
+                    <option value="2" selected>Standard (150 DPI)</option>
+                    <option value="3">High-Res Print (300 DPI)</option>
+                  </select>
+                </div>
+              </div>
+              <div class="conv-card-controls" style="justify-content:flex-end; margin-top:10px;">
+                <button type="button" id="conv-export-img-btn" class="btn btn-primary">
+                  ⬇ Download Images
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div id="conv-progress-status" class="conv-progress-status"></div>
+      </div>
+
+      <div class="modal-footer">
+        <button class="btn btn-ghost" data-close-modal="convert-modal">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Merge & Split PDF Modal -->
+  <div id="pages-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="pages-modal-title">
+    <div class="modal-card modal-pages">
+      <div class="modal-header">
+        <h2 id="pages-modal-title">📑 Merge &amp; Split PDF (100% Offline)</h2>
+        <button class="modal-close" data-close-modal="pages-modal">&times;</button>
+      </div>
+
+      <div class="modal-body">
+        <div class="sig-tabs conv-tabs">
+          <button type="button" class="sig-tab pages-tab active" data-pages-tab="merge">
+            🔗 Merge PDFs
+          </button>
+          <button type="button" class="sig-tab pages-tab" data-pages-tab="split">
+            ✂️ Split / Extract / Delete Pages
+          </button>
+        </div>
+
+        <!-- Tab 1: Merge PDFs -->
+        <div id="pages-panel-merge" class="pages-panel active">
+          <div class="merge-top-actions">
+            <label id="merge-drop-box" class="conv-drop-box merge-drop-box" for="merge-files-input">
+              <div class="conv-drop-title">📂 Click or drop multiple PDFs to combine (also accepts <code>.docx</code> &amp; Images)</div>
+              <div class="conv-drop-sub">Reorder files below or pick optional page ranges per file (e.g. <code>1-3, 5</code>)</div>
+              <input
+                id="merge-files-input"
+                type="file"
+                accept="application/pdf,.pdf,.docx,image/png,image/jpeg,image/webp,image/bmp,image/svg+xml,.png,.jpg,.jpeg,.webp,.bmp,.svg"
+                multiple
+                hidden
+              />
+            </label>
+
+            <div class="merge-quick-row">
+              <button type="button" id="merge-add-current-btn" class="btn btn-secondary btn-sm" disabled>
+                + Include Current Open PDF
+              </button>
+              <button type="button" id="merge-clear-btn" class="btn btn-ghost btn-sm hidden">
+                Clear Queue
+              </button>
+            </div>
+          </div>
+
+          <div id="merge-files-list" class="merge-files-list hidden"></div>
+
+          <div class="conv-actions-row">
+            <button type="button" id="merge-open-btn" class="btn btn-primary" disabled>
+              ✏️ Merge &amp; Open in VerbalPDF
+            </button>
+            <button type="button" id="merge-download-btn" class="btn btn-secondary" disabled>
+              ⬇ Merge &amp; Download PDF
+            </button>
+          </div>
+        </div>
+
+        <!-- Tab 2: Split / Extract / Delete Pages -->
+        <div id="pages-panel-split" class="pages-panel">
+          <div class="split-doc-bar">
+            <span id="split-doc-info" class="split-doc-info">No PDF currently open.</span>
+            <label class="btn btn-secondary btn-xs" for="split-file-input" title="Open a PDF to split or extract pages">
+              📂 Choose PDF...
+            </label>
+            <input id="split-file-input" type="file" accept="application/pdf,.pdf" hidden />
+          </div>
+
+          <div id="split-controls-wrap" class="split-controls-wrap">
+            <div class="split-chips-header">
+              <span class="field-label" style="margin:0;">Click page chips or type ranges below:</span>
+              <div class="split-chip-btns">
+                <button type="button" id="split-select-all-btn" class="btn btn-ghost btn-xs">Select All</button>
+                <button type="button" id="split-clear-sel-btn" class="btn btn-ghost btn-xs">Clear</button>
+              </div>
+            </div>
+            <div id="split-page-chips" class="split-page-chips"></div>
+
+            <div class="split-mode-row">
+              <div style="flex:1;">
+                <label class="field-label" for="split-action-mode">Operation</label>
+                <select id="split-action-mode">
+                  <option value="extract" selected>📑 Extract Selected Pages into 1 PDF</option>
+                  <option value="every">✂️ Split Every N Pages into .zip (1 = 1 PDF per page)</option>
+                  <option value="ranges">🗂️ Split by Custom Range Groups into .zip (e.g. 1-2, 3-5)</option>
+                  <option value="rotate">🔄 Rotate Selected Pages in Current PDF (Undoable)</option>
+                  <option value="delete">🗑️ Delete Selected Pages from Current PDF (Undoable)</option>
+                </select>
+              </div>
+            </div>
+
+            <div id="split-rotate-group" class="split-input-group hidden">
+              <label class="field-label" for="split-rotate-deg">Rotation Direction</label>
+              <select id="split-rotate-deg" class="split-select-full">
+                <option value="90" selected>↻ 90° Clockwise (Right)</option>
+                <option value="-90">↺ 90° Counter-Clockwise (Left)</option>
+                <option value="180">⇅ 180° Flip Upside Down</option>
+              </select>
+            </div>
+
+            <div id="split-range-group" class="split-input-group">
+              <label id="split-range-label" class="field-label" for="split-range-input">
+                Pages to Extract (e.g. <code>1-3, 5</code> or <code>3, 1, 2</code> to reorder)
+              </label>
+              <input id="split-range-input" type="text" placeholder="e.g. 1-2" autocomplete="off" />
+            </div>
+
+            <div id="split-every-group" class="split-input-group hidden">
+              <label class="field-label" for="split-every-n">Pages per split PDF file</label>
+              <div class="split-every-inline">
+                <input id="split-every-n" type="number" min="1" max="999" value="1" />
+                <span class="section-hint" style="margin:0;">Set to <strong>1</strong> to burst every page into individual PDFs inside a single <code>.zip</code>.</span>
+              </div>
+            </div>
+
+            <div class="conv-actions-row">
+              <button type="button" id="split-open-btn" class="btn btn-secondary">
+                ✏️ Extract &amp; Open in VerbalPDF
+              </button>
+              <button type="button" id="split-run-btn" class="btn btn-primary">
+                ⬇ Extract &amp; Download PDF
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div id="pages-progress-status" class="conv-progress-status"></div>
+      </div>
+
+      <div class="modal-footer">
+        <button class="btn btn-ghost" data-close-modal="pages-modal">Close</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Verbal Commands Help Modal -->
   <div id="help-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="help-modal-title">
     <div class="modal-card">
@@ -423,8 +793,12 @@
           <li><code>sign as "Jordan Lee"</code> · <code>add date</code></li>
         </ul>
 
-        <h4>Format Check &amp; Controls</h4>
+        <h4>Extract Text, Merge, Split, Rotate &amp; Conversion</h4>
         <ul>
+          <li><code>extract text</code> · <code>extract all text</code> · <code>ocr chinese</code> (extracts text from PDFs, scans, or images without altering the page)</li>
+          <li><code>rotate page</code> · <code>rotate left</code> · <code>rotate all pages</code> · <code>rotate page 2</code></li>
+          <li><code>merge pdf</code> · <code>split pdf</code> · <code>split every 2 pages</code> · <code>extract pages 1-3</code> · <code>delete page 2</code></li>
+          <li><code>convert to word</code> · <code>convert to png</code> · <code>convert to jpg</code> · <code>open converter</code></li>
           <li><code>check format</code> · <code>fix format</code></li>
           <li><code>go to page 2</code> · <code>undo</code> · <code>redo</code> · <code>export pdf</code></li>
         </ul>
@@ -434,7 +808,8 @@
           <li><code>把 "February 1" 改成 "March 15"</code> · <code>删除 "草稿"</code> · <code>高亮 "重要条款"</code></li>
           <li><code>在 "Section 1" 后面 插入 "立即生效"</code> · <code>统一字体为 Arial</code></li>
           <li><code>填写 "Full Name" 为 "张三"</code> · <code>勾选 "Agree to Terms"</code> · <code>签名 "张三"</code> · <code>添加日期</code></li>
-          <li><code>检查格式</code> · <code>修复格式</code> · <code>跳转到第 2 页</code> · <code>撤销</code> · <code>保存 PDF</code></li>
+          <li><code>提取文字</code> · <code>提取全文</code> · <code>旋转页面</code> · <code>向左旋转</code> · <code>合并 pdf</code> · <code>拆分 pdf</code> · <code>删除第 2 页</code></li>
+          <li><code>转为 Word</code> · <code>导出图片</code> · <code>检查格式</code> · <code>修复格式</code> · <code>跳转到第 2 页</code> · <code>撤销</code></li>
         </ul>
       </div>
       <div class="modal-footer">

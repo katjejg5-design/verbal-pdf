@@ -1,8 +1,8 @@
 # VerbalPDF (Paperline PDF Editor)
 
-**VerbalPDF** is a 100% local, offline, privacy-first browser PDF studio for **format-preserving in-place text & paragraph editing**, **font unification**, **interactive form filling**, **signatures**, **resume/document format auditing**, and **offline voice/natural-language commands**.
+**VerbalPDF** is a 100% local, offline, privacy-first browser PDF studio for **format-preserving in-place text & paragraph editing**, **Word & Image ↔ PDF format conversion**, **PDF merge, split & page rotation**, **non-destructive offline OCR text extraction**, **font unification**, **interactive form filling**, **signatures**, **resume/document format auditing**, and **offline voice/natural-language commands**.
 
-> **100% Client-Side & Offline Processing:** Your PDF files and microphone audio never leave your device. The local server only serves static files (`localhost` / `127.0.0.1`), while all PDF rendering, PDFium WebAssembly text rewriting, paragraph reflow, Whisper WASM speech recognition, form filling, signing, and exporting run directly inside your browser with **zero external network or CDN requests**.
+> **100% Client-Side & Offline Processing:** Your PDF/Word/image files and microphone audio never leave your device. The local server only serves static files (`localhost` / `127.0.0.1`), while all PDF rendering, PDFium WebAssembly text rewriting, paragraph reflow, format conversion, merge/split, Tesseract WASM OCR text extraction, Whisper WASM speech recognition, form filling, signing, and exporting run directly inside your browser with **zero external network or CDN requests**.
 
 ---
 
@@ -19,6 +19,9 @@ This repository is built on a self-hosted **PDF.js** + **PDFium WebAssembly** (`
 Preserves `server.js`, `package.json`, `start-paperline.ps1`, `public/original-text-demo.html`, and `public/vendor/original-edit/` while upgrading the main application (`public/index.html`, `public/styles.css`, `public/js/*`, `serve.ps1`, `launch.bat`) into the full **VerbalPDF** 2-column studio:
 
 - **Format-Preserving Line & Paragraph Engine:** Commits inline text edits directly onto the PDF canvas (no floating HTML preview shift) while preserving exact vertical point sizes, multi-line paragraph word-wrap, flush justified margins, inline superscripts/siblings (`[1]`, `8th`, `R²`, `°C`), and vector underlines.
+- **Bidirectional Format Converter (`🔄 Convert`):** Converts **Word (`.docx`, `.txt`, `.md`, `.html`) ↔ PDF** and **Images (`.png`, `.jpg`, `.webp`, `.bmp`, `.svg`) ↔ PDF** completely offline, with automatic JPEG EXIF photo orientation normalization, per-image pre-rotation, and multi-page `.zip` image export.
+- **PDF Merge, Split, Extract, Page Delete & Rotation (`📑 Merge / Split` & `↺` / `↻ Rotate`):** Combines multiple PDFs/Word/images with drag-free reordering and per-file page ranges, extracts custom page subsets, splits every *N* pages or by custom ranges into `.zip`, deletes selected pages, and rotates single or all pages (`90° CW` / `90° CCW` / `180°`, fully undoable).
+- **Non-Destructive Offline Text Extraction (`📋 Extract Text`):** Extracts clean text from native PDF pages and runs vendored **Tesseract.js v5 SIMD WASM OCR** (`English`, `中文 + English`, `中文`) on images and scanned pages without modifying the page visually—ready to copy or download as `.txt` or editable `.docx`.
 - **Layout-Preserving Font Unification:** Converts all editable text runs to **Arial**, **Times**, or **Courier** style without breaking justified margins, superscript positions, point sizes, or title underlines.
 - **100% Offline Bilingual Voice & Smart Fuzzy Matching (`🎙️ Speak · EN | 中文 | Auto`):** Bundled quantized multilingual `whisper-base` + multi-threaded ONNX SIMD WASM (`public/vendor/local-speech/`), lossless `AudioWorklet` raw PCM capture with a 360 ms pre-speech buffer, and live PDF-vocabulary fuzzy target snapping (plus a 1-click confirmation pill for medium-confidence matches).
 - **Interactive AcroForm Filling & Flattening:** Bidirectional editing of fillable text inputs, checkboxes, radio buttons, and dropdowns directly on the PDF page and in the **Forms** drawer, with optional **Lock / flatten fields**.
@@ -51,6 +54,17 @@ See [ORIGINAL-TEXT-DEMO.md](ORIGINAL-TEXT-DEMO.md) for notes on the standalone m
 ### 4. VMock / Resume Format Check & Auto-Fix (`Format` Tab)
 - **Check:** Audits pure `#000000` ink color (allowing blue ink on explicit email/web links), body & heading point-size uniformity, vertical spacing before/after uppercase section headings, bullet-ending period consistency, and page margins/fill density.
 - **Auto-Fix:** Normalizes off-black slate/charcoal text to `#000000`, snaps minor body font-size drift to the dominant body size, evens out section heading gaps, and cleans up orphaned `|` separators after text deletions.
+
+### 5. Bidirectional Format Converter, Merge / Split / Rotate & Offline OCR Text Extraction
+- **Format Converter (`🔄 Convert` or Direct File Open/Drop):**
+  - **Word / Images → PDF:** Drop `.docx`, `.png`, `.jpg`, `.webp`, `.bmp`, `.svg`, `.txt`, `.md`, or `.html` directly onto VerbalPDF or into **`🔄 Convert`**. JPEG EXIF camera orientation tags (`Orientation 1..8`) are automatically normalized upright, with optional per-image `↻` pre-rotation, page size (`Auto` / `A4` / `Letter`), orientation, and margin presets.
+  - **Current PDF → Word / Images:** Export your edited PDF (including filled AcroForms and signatures) to an editable Microsoft Word **`.docx`** (or exact visual-layout `.docx`) or crisp `150 DPI` / `300 DPI` **PNG / JPG** images (bundled as a single `.zip` for multi-page exports).
+- **Merge, Split, Extract, Delete & Rotate Pages (`📑 Merge / Split` & `↺` / `↻ Rotate`):**
+  - **Merge:** Queue multiple `.pdf`, `.docx`, and image files (plus **`+ Include Current Open PDF`**), reorder with `↑`/`↓`, set optional per-file page ranges (`1-3, 5`), and open directly in VerbalPDF or download.
+  - **Split / Extract / Delete:** Click visual page chips (`1..N`) or enter ranges to extract selected pages into 1 PDF, split every *N* pages into `.zip`, split by custom range groups (`1-2, 3-5`) into `.zip`, or delete pages (undoable via `↩` / `Ctrl+Z`).
+  - **Page Rotate:** Click **`↺`** or **`↻ Rotate`** beside the page selector to rotate the current page `90°` left or right (`Shift+Click` rotates all pages), or batch-rotate custom ranges inside **`📑 Merge / Split`**.
+- **Offline Text Extraction (`📋 Extract Text`):**
+  - Extracts vector PDF text (including your live VerbalPDF edits and filled forms) on native pages and automatically runs local offline Tesseract WASM OCR (`English`, `中文 + English`, or `中文`) on scanned or image pages **without modifying or repainting the document**. Review/edit the extracted text and click **`📋 Copy Text`**, **`⬇ Save .txt`**, or **`⬇ Save .docx`**.
 
 ---
 
@@ -119,7 +133,11 @@ Opens on [http://127.0.0.1:4173](http://127.0.0.1:4173) (on Windows, you can als
   - `select "Engineering" in "Department"`
   - `sign as "Jordan Lee"` *(or `sign` to open the signature pad)*
   - `add date` *(fills an empty date form field or stamps today's date)*
-- **Format Check & Auto-Fix**
+- **Format Check, Conversion, Text Extraction & Page Operations**
+  - `convert to word` · `convert to png` · `convert to jpg` · `open converter`
+  - `merge pdf` · `split pdf` · `split every 2 pages` · `extract pages 1-3` · `delete page 2`
+  - `rotate page` · `rotate left` · `rotate all pages` · `rotate page 2`
+  - `extract text` · `extract all text` · `ocr chinese`
   - `check format` · `fix format`
 - **Navigation, Zoom, History & Export**
   - `go to page 2` · `next page` · `previous page`
@@ -130,6 +148,8 @@ Opens on [http://127.0.0.1:4173](http://127.0.0.1:4173) (on Windows, you can als
   - `把 "February 1" 改成 "March 15"` · `删除 "草稿"` · `高亮 "重要条款"`
   - `在 "Section 1" 后面 插入 "立即生效"` · `统一字体为 Arial` *(或 `Times` / `Courier`)*
   - `填写 "Full Name" 为 "张三"` · `勾选 "Agree to Terms"` · `签名 "张三"` · `添加日期`
+  - `转为 Word` · `导出图片` · `合并 pdf` · `拆分 pdf` · `提取第 1 到 3 页` · `删除第 2 页`
+  - `旋转页面` · `向左旋转` · `旋转所有页面` · `提取文字` · `提取全文`
   - `检查格式` · `修复格式` · `跳转到第 2 页` · `撤销` · `重做` · `保存 PDF`
 
 **Keyboard Shortcuts:** `Enter` (Commit active line edit / Run command) · `Shift+Enter` (Line break in box) · `Ctrl+F` (Find & Replace) · `Ctrl+Z` (Undo) · `Ctrl+Y` (Redo) · `Esc` (Cancel inline edit / Close modals)
@@ -142,9 +162,9 @@ Opens on [http://127.0.0.1:4173](http://127.0.0.1:4173) (on Windows, you can als
 | --- | --- |
 | **Standard, Word & Subsetted-Font PDFs** | Rewrites text via PDFium WASM using clean standalone fonts (`Liberation Sans` / `Work Sans` CID TrueType for sans-serif, PDF Standard 14 `Times` / `Courier` for serif/mono) at exact vertical point sizes, with shared-object sibling isolation, justified right-edge preservation, and multi-line paragraph word-wrap. |
 | **Rotated Text, Form XObjects, or Non-Editable Glyphs** | When PDFium cannot rewrite a text object directly, **Find & Replace** and verbal `replace`/`delete` commands automatically fall back to placing a clean whiteout cover + replacement text layer at the PDF.js coordinates. |
-| **Scanned / Image-Only PDFs** | Auto-detected on load (no OCR is performed; tool automatically switches to **Whiteout**). Use **Whiteout**, **Text Box**, **Check ✓**, **Highlight**, and **Sign** to edit visually anywhere on the page. |
+| **Scanned / Image-Only PDFs & Photos** | Auto-detected on load (never repainted or altered automatically; JPEG EXIF camera orientation is auto-corrected upright on import). Click **`📋 Extract Text`** anytime to extract text via 100% offline English/Chinese OCR (Copy / `.txt` / `.docx`), and use **Whiteout**, **Text Box**, **Check ✓**, **Highlight**, **Rotate**, and **Sign** to annotate visually. |
 | **Permissions-Restricted PDFs** | PDFs with an empty open-password and copy/edit restrictions load for editing; if standard export is blocked by encryption flags, export automatically composites your edits onto 2× high-DPI unlocked pages. Password-locked PDFs requiring a user open-password cannot be opened without the password. |
-| **100% Air-Gapped / Offline Operation** | Zero runtime CDN calls: PDF.js, PDFium WASM, `pdf-lib`, fallback TTF fonts, Transformers.js, multi-threaded ONNX SIMD WASM, and quantized multilingual `whisper-base` all load locally from `public/vendor/`. |
+| **100% Air-Gapped / Offline Operation** | Zero runtime CDN calls: PDF.js, PDFium WASM, `pdf-lib`, fallback TTF fonts, Transformers.js, multi-threaded ONNX SIMD WASM, quantized multilingual `whisper-base`, and Tesseract.js v5 SIMD WASM + `eng`/`chi_sim` OCR models all load locally from `public/vendor/`. |
 
 ---
 
@@ -160,11 +180,14 @@ verbal-pdf/
 ├── ORIGINAL-TEXT-DEMO.md        # Guide for direct text editing & standalone demo route
 └── public/
     ├── index.html               # VerbalPDF 2-column studio shell (codex/main use original green shell)
-    ├── styles.css               # Studio layout, toolbar, drawer & inline editor styles
+    ├── styles.css               # Studio layout, toolbar, drawer, modals & inline editor styles
     ├── original-text-demo.html  # Standalone minimal PdfCanvasEditor demo
     ├── js/
-    │   ├── app.js               # Studio UI controller, live inline commit, focus guard, forms & voice
+    │   ├── app.js               # Studio UI controller, live inline commit, converter, merge/split & voice
     │   ├── pdf-engine.js        # Format-preserving PDFium edit/reflow/unify, AcroForm & fallback export
+    │   ├── format-converter.js  # Offline Word (.docx)/Image <-> PDF converter, EXIF normalizer & ZIP engine
+    │   ├── pdf-ops.js           # Offline PDF merge, split (.zip), page extract, page delete & page rotate
+    │   ├── local-ocr.js         # Non-destructive PDF text & offline Tesseract WASM OCR text extractor
     │   ├── format-guard.js      # VMock / ATS color, font-size, delimiter & section-spacing audit/auto-fix
     │   ├── local-speech.js      # Lossless AudioWorklet PCM capture, 360ms pre-roll & 16 kHz resampler
     │   ├── pcm-capture-worklet.js # AudioWorkletProcessor streaming raw Float32 microphone blocks
@@ -175,6 +198,7 @@ verbal-pdf/
     │   └── sample-pdf.js        # In-browser 2-page fillable Sample PDF generator
     └── vendor/
         ├── pdf-lib.min.js       # Self-hosted pdf-lib 1.17.1
+        ├── local-ocr/           # Self-hosted Tesseract.js v5, SIMD LSTM WASM & eng/chi_sim OCR models
         ├── local-speech/        # Self-hosted Transformers.js, threaded ONNX WASM & quantized whisper-base
         └── original-edit/       # Self-hosted PdfCanvas, PDF.js worker, PDFium WASM, TTF fonts & licenses
 ```
@@ -190,6 +214,7 @@ Runtime vendor bundles and license notices are included under `public/vendor/`:
 - **PDF.js** (`pdf.worker.min.js`) — Apache-2.0 License ([`PDFjs-LICENSE.txt`](public/vendor/original-edit/licenses/PDFjs-LICENSE.txt))
 - **pdf-lib** (`pdf-lib.min.js`) — MIT License ([`pdf-lib-LICENSE.md`](public/vendor/original-edit/licenses/pdf-lib-LICENSE.md))
 - **Transformers.js (`@xenova/transformers`)** — Apache-2.0 License; **ONNX Runtime Web** & **OpenAI Whisper (`whisper-base`)** — MIT License
+- **Tesseract.js & `tesseract.js-core` (`tessdata` `eng` / `chi_sim`)** — Apache-2.0 License (`vendor/local-ocr/`)
 - **Fallback Fonts** (`Liberation Sans`, `Work Sans`) — See [`LICENSE-Liberation.txt`](public/vendor/original-edit/fonts/LICENSE-Liberation.txt) and [`LICENSE-WorkSans.txt`](public/vendor/original-edit/fonts/LICENSE-WorkSans.txt)
 
 ---
