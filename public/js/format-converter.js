@@ -1350,13 +1350,97 @@ export async function convertDocxToPdf(file, { onProgress } = {}) {
   return await pdfDoc.save();
 }
 
+function decodeHtmlEntitiesLinear(text) {
+  return String(text || "").replace(/&(#x?[0-9a-fA-F]+|[a-zA-Z]+);/g, (full, ent) => {
+    const lower = ent.toLowerCase();
+    if (lower === "amp") return "&";
+    if (lower === "lt") return "<";
+    if (lower === "gt") return ">";
+    if (lower === "quot") return '"';
+    if (lower === "apos" || lower === "#39") return "'";
+    if (lower === "nbsp") return " ";
+    if (lower.startsWith("#x")) {
+      const cp = parseInt(lower.slice(2), 16);
+      return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : full;
+    }
+    if (lower.startsWith("#")) {
+      const cp = parseInt(lower.slice(1), 10);
+      return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : full;
+    }
+    return full;
+  });
+}
+
+/**
+ * Pure linear O(n) HTML-to-text extractor (never invokes DOMParser("text/html") or innerHTML,
+ * avoiding DOM-XSS sinks and polynomial regex backtracking on untrusted files).
+ */
+function extractPlainTextFromHtmlSource(html) {
+  const src = String(html || "");
+  const len = src.length;
+  const out = [];
+  const skipTags = new Set(["script", "style", "head", "noscript", "template"]);
+  const blockTags = new Set([
+    "br", "p", "div", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6",
+    "section", "article", "header", "footer", "blockquote", "pre", "hr",
+  ]);
+
+  let i = 0;
+  let skippingUntil = null;
+
+  while (i < len) {
+    const lt = src.indexOf("<", i);
+    if (lt === -1) {
+      if (!skippingUntil) out.push(src.slice(i));
+      break;
+    }
+    if (!skippingUntil && lt > i) {
+      out.push(src.slice(i, lt));
+    }
+
+    // HTML comment <!-- ... -->
+    if (src.startsWith("<!--", lt)) {
+      const endComment = src.indexOf("-->", lt + 4);
+      i = endComment === -1 ? len : endComment + 3;
+      continue;
+    }
+
+    const gt = src.indexOf(">", lt + 1);
+    if (gt === -1) break;
+
+    const rawTag = src.slice(lt + 1, gt).trim();
+    const isClosing = rawTag.startsWith("/");
+    const namePart = (isClosing ? rawTag.slice(1) : rawTag)
+      .trim()
+      .split(/[\s/>]/)[0]
+      .toLowerCase();
+
+    if (skippingUntil) {
+      if (isClosing && namePart === skippingUntil) {
+        skippingUntil = null;
+      }
+    } else if (!isClosing && skipTags.has(namePart) && !rawTag.endsWith("/")) {
+      skippingUntil = namePart;
+    } else if (blockTags.has(namePart)) {
+      out.push("\n");
+    }
+
+    i = gt + 1;
+  }
+
+  return decodeHtmlEntitiesLinear(out.join(""))
+    .replace(/\r\n/g, "\n")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
 export async function convertPlainTextOrHtmlToPdf(file, { onProgress } = {}) {
   if (!window.PDFLib) throw new Error("Local pdf-lib is required.");
   onProgress?.(`Converting "${file.name}" to PDF...`);
   let rawText = await file.text();
   if (/\.html?$/i.test(file.name || "")) {
-    const doc = new DOMParser().parseFromString(rawText, "text/html");
-    rawText = doc.body?.innerText || rawText;
+    rawText = extractPlainTextFromHtmlSource(rawText) || rawText;
   }
 
   // Build minimal synthetic .docx archive in memory and render through convertDocxToPdf
