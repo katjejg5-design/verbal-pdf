@@ -139,6 +139,32 @@ window.VerbalCommandParser = (() => {
         return "redo";
       case "export":
         return "export pdf";
+      case "export_word":
+        return "convert to word";
+      case "export_images":
+        return `convert to ${cmd.format || "png"}`;
+      case "open_converter":
+        return "open converter";
+      case "open_merge":
+        return "merge pdf";
+      case "open_split":
+        return "open split";
+      case "split_pdf":
+        return cmd.mode === "ranges"
+          ? `split pages ${cmd.rangesSpec}`
+          : cmd.everyN && cmd.everyN > 1
+          ? `split every ${cmd.everyN} pages`
+          : "split pdf";
+      case "extract_pages":
+        return `extract pages ${cmd.rangeSpec}`;
+      case "delete_pages":
+        return `delete pages ${cmd.rangeSpec}`;
+      case "rotate_pages":
+        return `rotate ${cmd.rangeSpec ? `pages ${cmd.rangeSpec} ` : "page "}${
+          cmd.deltaDegrees === -90 ? "left" : cmd.deltaDegrees === 180 ? "180" : "right"
+        }`;
+      case "extract_text":
+        return cmd.scope === "all" ? "extract all text" : "extract text";
       default:
         return cmd.raw || "";
     }
@@ -167,6 +193,223 @@ window.VerbalCommandParser = (() => {
       cleaned = normalizeSpokenEnglishArtifacts(cleaned);
     }
 
+    // Normalize spoken page range connectors before page-level command matching
+    function normalizeRangeTokens(rawSpec) {
+      let r = String(rawSpec || "")
+        .trim()
+        .replace(/^["'“”‘’]+|["'“”‘’]+$/g, "");
+      // Replace Chinese numbers (一..十) inside page expressions
+      r = r.replace(/[一二两三四五六七八九十]+/gu, (zh) => {
+        const n = parseChinesePageNumber(zh);
+        return n ? String(n) : zh;
+      });
+      // Replace spoken English words ("one".."ten")
+      r = r.replace(
+        /\b(one|first|two|second|three|third|four|fourth|five|fifth|six|sixth|seven|seventh|eight|eighth|nine|ninth|ten|tenth)\b/gi,
+        (w) => EN_WORD_NUMS[w.toLowerCase()] || w
+      );
+      r = r
+        .replace(/\s*(?:to|through|thru|至|到)\s*/giu, "-")
+        .replace(/\s*(?:and|&|、|以及|和|与)\s*/giu, ", ")
+        .replace(/第|页/gu, "")
+        .trim();
+      return r;
+    }
+
+    const cleanedLower = cleaned.toLowerCase();
+
+    // -------------------------------------------------------------------------
+    // 0. Page-level Merge / Split / Extract / Delete-Page / Go-to-Page commands
+    //    (Matched BEFORE extractPageModifier so trailing "第 2 页" isn't stripped!)
+    // -------------------------------------------------------------------------
+    if (
+      /^(?:open\s+merge|merge|merge\s+pdfs?|merge\s+files?|merge\s+documents?|combine\s+pdfs?|combine\s+files?|join\s+pdfs?|合并|合并\s*pdf|合并文件|合并文档|打开合并)$/iu.test(
+        cleanedLower
+      )
+    ) {
+      return { type: "open_merge" };
+    }
+    if (/^(?:open\s+split|打开拆分|页面管理)$/iu.test(cleanedLower)) {
+      return { type: "open_split" };
+    }
+    let pm = cleaned.match(
+      /^(?:split|burst)(?:\s+pdf|\s+document|\s+pages?)?\s+every\s+(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+pages?$/i
+    );
+    if (pm) {
+      const n = parseInt(EN_WORD_NUMS[pm[1].toLowerCase()] || pm[1], 10) || 1;
+      return { type: "split_pdf", mode: "every", everyN: Math.max(1, n) };
+    }
+    pm = cleaned.match(
+      /^(?:按)?每\s*([0-9一二两三四五六七八九十]+)\s*页\s*(?:拆分|分割)(?:\s*pdf)?$/iu
+    );
+    if (pm) {
+      const n = parseChinesePageNumber(pm[1]) || parseInt(pm[1], 10) || 1;
+      return { type: "split_pdf", mode: "every", everyN: Math.max(1, n) };
+    }
+    pm = cleaned.match(
+      /^(?:split(?:\s+pdf)?\s+(?:by\s+ranges?|into\s+ranges?|pages)|按范围拆分)\s+([0-9,\s\-–—~至到andthrough]+)$/iu
+    );
+    if (pm) {
+      return { type: "split_pdf", mode: "ranges", rangesSpec: normalizeRangeTokens(pm[1]) };
+    }
+    if (
+      /^(?:split|split\s+pdf|split\s+pages|split\s+all\s+pages|burst\s+pdf|separate\s+pages|拆分|拆分\s*pdf|分割\s*pdf|按页拆分|分页导出)$/iu.test(
+        cleanedLower
+      )
+    ) {
+      return { type: "split_pdf", mode: "every", everyN: 1 };
+    }
+
+    // Extract pages: "extract page 2", "extract pages 1-3, 5", "提取第 1 到 3 页"
+    pm = cleaned.match(
+      /^(?:extract|keep|export\s+only)\s+pages?\s+(.+)$/i
+    );
+    if (pm) {
+      const spec = normalizeRangeTokens(pm[1]);
+      if (/^\d/.test(spec)) return { type: "extract_pages", rangeSpec: spec };
+    }
+    pm = cleaned.match(
+      /^(?:提取|抽取|保留|单独导出)\s*第?\s*([0-9一二两三四五六七八九十,\s、，\-–—~至到和与]+?)\s*页$/u
+    );
+    if (pm) {
+      const spec = normalizeRangeTokens(pm[1]);
+      if (/^\d/.test(spec)) return { type: "extract_pages", rangeSpec: spec };
+    }
+
+    // Delete pages: "delete page 2", "remove pages 2-4", "删除第 2 页"
+    pm = cleaned.match(
+      /^(?:delete|remove|drop)\s+pages?\s+(.+)$/i
+    );
+    if (pm) {
+      const spec = normalizeRangeTokens(pm[1]);
+      if (/^\d/.test(spec)) return { type: "delete_pages", rangeSpec: spec };
+    }
+    pm = cleaned.match(
+      /^(?:删除|删掉|移除|去掉)\s*第\s*([0-9一二两三四五六七八九十,\s、，\-–—~至到和与]+?)\s*页$/u
+    );
+    if (pm) {
+      const spec = normalizeRangeTokens(pm[1]);
+      if (/^\d/.test(spec)) return { type: "delete_pages", rangeSpec: spec };
+    }
+    pm = cleaned.match(
+      /^(?:删除|删掉|移除)\s*([0-9]+(?:\s*[-–—~至到,，、]\s*[0-9]+)*)\s*页$/u
+    );
+    if (pm) {
+      const spec = normalizeRangeTokens(pm[1]);
+      if (/^\d/.test(spec)) return { type: "delete_pages", rangeSpec: spec };
+    }
+
+    // Text Extraction commands (PDF text & offline OCR): "extract text", "extract all text", "ocr", "提取文字", "提取全文"
+    if (
+      /^(?:extract\s+texts?|copy\s+texts?|get\s+texts?|read\s+texts?|ocr|ocr\s+text|ocr\s+page|ocr\s+current\s+page|run\s+ocr|recognize\s+text|scan\s+text)$/i.test(
+        cleanedLower
+      )
+    ) {
+      return {
+        type: "extract_text",
+        scope: "current",
+        mode: /^ocr|recognize|scan/i.test(cleanedLower) ? "ocr" : "auto",
+        lang: null,
+      };
+    }
+    if (
+      /^(?:extract\s+all\s+texts?|extract\s+full\s+text|extract\s+document\s+text|ocr\s+all|ocr\s+all\s+pages?|ocr\s+document|recognize\s+all\s+pages?)$/i.test(
+        cleanedLower
+      )
+    ) {
+      return {
+        type: "extract_text",
+        scope: "all",
+        mode: /^ocr|recognize/i.test(cleanedLower) ? "ocr" : "auto",
+        lang: null,
+      };
+    }
+    if (
+      /^(?:ocr\s+chinese|ocr\s+in\s+chinese|ocr\s+bilingual|extract\s+chinese\s+text|提取文字|提取文本|提取图片文字|提取当前页文字|文字提取|识别|识别文字|ocr\s*识别|文字识别|识别图片文字)$/iu.test(
+        cleanedLower
+      )
+    ) {
+      return {
+        type: "extract_text",
+        scope: "current",
+        mode: /ocr|识别/iu.test(cleanedLower) ? "ocr" : "auto",
+        lang: /chinese|中文|提取|识别|文字|文本/iu.test(cleanedLower) ? "chi_sim+eng" : null,
+      };
+    }
+    if (/^(?:提取全文|提取全部文字|提取所有页面文字|识别所有页面|识别全部页面|全文识别|全文提取|全文\s*ocr)$/iu.test(cleanedLower)) {
+      return {
+        type: "extract_text",
+        scope: "all",
+        mode: /ocr|识别/iu.test(cleanedLower) ? "ocr" : "auto",
+        lang: "chi_sim+eng",
+      };
+    }
+
+    // Rotate pages: "rotate", "rotate page", "rotate left", "rotate all pages", "rotate page 2", "旋转页面", "向左旋转"
+    if (
+      /^(?:rotate|rotate\s+page|rotate\s+current\s+page|rotate\s+right|rotate\s+page\s+right|rotate\s+clockwise|rotate\s+cw|rotate\s+90(?:\s*deg(?:rees?)?)?|turn\s+right|旋转|旋转页面|旋转当前页|向右旋转|顺时针旋转|顺时针旋转页面|旋转\s*90\s*度?)$/iu.test(
+        cleanedLower
+      )
+    ) {
+      return { type: "rotate_pages", deltaDegrees: 90, rangeSpec: "" };
+    }
+    if (
+      /^(?:rotate\s+left|rotate\s+page\s+left|rotate\s+counter[-\s]?clockwise|rotate\s+anticlockwise|rotate\s+ccw|rotate\s+-90(?:\s*deg(?:rees?)?)?|rotate\s+270(?:\s*deg(?:rees?)?)?|turn\s+left|向左旋转|逆时针旋转|逆时针旋转页面|旋转\s*270\s*度?)$/iu.test(
+        cleanedLower
+      )
+    ) {
+      return { type: "rotate_pages", deltaDegrees: -90, rangeSpec: "" };
+    }
+    if (
+      /^(?:rotate\s+180(?:\s*deg(?:rees?)?)?|rotate\s+page\s+180|flip\s+page|upside\s+down|旋转\s*180\s*度?|翻转页面|倒转页面)$/iu.test(
+        cleanedLower
+      )
+    ) {
+      return { type: "rotate_pages", deltaDegrees: 180, rangeSpec: "" };
+    }
+    pm = cleaned.match(
+      /^rotate\s+all\s+pages?(?:\s+(left|counter[-\s]?clockwise|ccw|right|clockwise|cw|180))?$/i
+    );
+    if (pm) {
+      const dir = (pm[1] || "").toLowerCase();
+      const deg = /left|counter|ccw/.test(dir) ? -90 : dir === "180" ? 180 : 90;
+      return { type: "rotate_pages", deltaDegrees: deg, rangeSpec: "all" };
+    }
+    pm = cleaned.match(
+      /^(?:(向左|逆时针|向右|顺时针))?\s*(?:旋转|翻转)(?:全部|所有|整篇)(?:页面|页)(?:\s*(180)\s*度?)?$/u
+    );
+    if (pm) {
+      const deg = pm[2] === "180" ? 180 : /向左|逆时针/.test(pm[1] || "") ? -90 : 90;
+      return { type: "rotate_pages", deltaDegrees: deg, rangeSpec: "all" };
+    }
+    pm = cleaned.match(
+      /^rotate\s+pages?\s+([0-9,\s\-–—~toandthrough]+?)(?:\s+(left|counter[-\s]?clockwise|ccw|right|clockwise|cw|90|-90|180|270))?$/i
+    );
+    if (pm) {
+      const spec = normalizeRangeTokens(pm[1]);
+      if (/^\d/.test(spec)) {
+        const dir = (pm[2] || "").toLowerCase();
+        const deg =
+          /left|counter|ccw|-90|270/.test(dir) ? -90 : dir === "180" ? 180 : 90;
+        return { type: "rotate_pages", deltaDegrees: deg, rangeSpec: spec };
+      }
+    }
+    pm = cleaned.match(
+      /^(?:(向左|逆时针|向右|顺时针))?\s*旋转\s*第?\s*([0-9一二两三四五六七八九十,\s、，\-–—~至到和与]+?)\s*页(?:\s*(90|180|270)\s*度?)?$/u
+    );
+    if (pm) {
+      const spec = normalizeRangeTokens(pm[2]);
+      if (/^\d/.test(spec)) {
+        const deg =
+          pm[3] === "180"
+            ? 180
+            : pm[3] === "270" || /向左|逆时针/.test(pm[1] || "")
+            ? -90
+            : 90;
+        return { type: "rotate_pages", deltaDegrees: deg, rangeSpec: spec };
+      }
+    }
+
     const { text, pageIndex } = extractPageModifier(cleaned);
     const lower = text.toLowerCase();
 
@@ -181,6 +424,35 @@ window.VerbalCommandParser = (() => {
     }
     if (/^(export|export pdf|download|download pdf|save|save pdf|导出|导出\s*pdf|保存|保存\s*pdf|下载|下载\s*pdf)$/i.test(lower)) {
       return { type: "export" };
+    }
+    if (
+      /^(?:convert|export|save|turn)(?:\s+pdf|\s+document|\s+file)?\s+(?:to|as|into)\s+(?:word|docx|doc|\.docx)$/i.test(
+        lower
+      ) ||
+      /^(?:转为|转成|转换为|转换成|导出|导出为|保存为)\s*(?:word|docx|word\s*文档)$/iu.test(lower)
+    ) {
+      return { type: "export_word" };
+    }
+    let imgMatch = lower.match(
+      /^(?:convert|export|save|turn)(?:\s+pdf|\s+pages?)?\s+(?:to|as|into)\s+(png|jpg|jpeg|images?|pictures?)(?:\s+images?)?$/i
+    );
+    if (imgMatch) {
+      const fmt = /jpg|jpeg/i.test(imgMatch[1]) ? "jpg" : "png";
+      return { type: "export_images", format: fmt };
+    }
+    imgMatch = lower.match(
+      /^(?:转为|转成|转换为|转换成|导出|导出为|保存为)\s*(png|jpg|jpeg)?\s*(?:图片|图像)?$/iu
+    );
+    if (imgMatch && (imgMatch[1] || /图片|图像/u.test(lower))) {
+      const fmt = /jpg|jpeg/i.test(imgMatch[1] || "") ? "jpg" : "png";
+      return { type: "export_images", format: fmt };
+    }
+    if (
+      /^(?:open\s+converter|format\s+converter|convert\s+file|convert\s+format|converter|格式转换|打开转换器|文件转换)$/iu.test(
+        lower
+      )
+    ) {
+      return { type: "open_converter" };
     }
     if (/^(next page|page next|turn page|下一页|下页|往后翻)$/i.test(lower)) {
       return { type: "next_page" };

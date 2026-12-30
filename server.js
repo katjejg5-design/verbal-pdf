@@ -18,7 +18,8 @@ const types = {
   '.jpg': 'image/jpeg',
   '.wav': 'audio/wav',
   '.svg': 'image/svg+xml',
-  '.pdf': 'application/pdf'
+  '.pdf': 'application/pdf',
+  '.gz': 'application/gzip'
 };
 
 const server = http.createServer((request, response) => {

@@ -21,6 +21,7 @@ $MimeTypes = @{
   ".wav"  = "audio/wav"
   ".svg"  = "image/svg+xml"
   ".pdf"  = "application/pdf"
+  ".gz"   = "application/gzip"
 }
 
 function Test-PortInUse {

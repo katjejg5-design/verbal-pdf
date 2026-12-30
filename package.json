@@ -1,8 +1,8 @@
 {
   "name": "verbal-pdf",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
-  "description": "VerbalPDF — 100% local, offline browser PDF studio for format-preserving PDFium text editing, forms, signatures, and bilingual Whisper voice commands",
+  "description": "VerbalPDF — 100% local, offline browser PDF studio for format-preserving PDFium text editing, Word/Image <-> PDF conversion, Merge/Split/Rotate, offline OCR text extraction, forms, signatures, and bilingual Whisper voice commands",
   "scripts": {
     "start": "node server.js"
   }
